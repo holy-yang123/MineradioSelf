@@ -29,6 +29,7 @@ function normalizePlaybackQuality(value) {
 }
 function normalizePlaybackProvider(provider) {
   if (provider === 'qq') return 'qq';
+  if (provider === 'kugouconcept') return 'kugouconcept';
   if (provider === 'kugou') return 'kugou';
   if (provider === 'qishui') return 'qishui';
   if (provider === 'spotify') return 'spotify';
@@ -83,6 +84,13 @@ function playbackQualityLabel(value, provider) {
     if (value === 'standard') return '酷狗 128k';
     return '酷狗无损';
   }
+  if (provider === 'kugouconcept') {
+    if (value === 'hires') return '概念版 Hi-Res';
+    if (value === 'lossless') return '概念版无损';
+    if (value === 'exhigh') return '概念版 320k';
+    if (value === 'standard') return '概念版 128k';
+    return '概念版无损';
+  }
   if (value === 'jymaster') return '超清母带';
   if (value === 'hires') return '高清臻音';
   if (value === 'lossless') return '无损';
@@ -108,6 +116,13 @@ function playbackQualityShortLabel(value, provider) {
     if (value === 'exhigh') return 'KG 320';
     if (value === 'standard') return 'KG 128';
     return 'KG SQ';
+  }
+  if (provider === 'kugouconcept') {
+    if (value === 'hires') return 'KGC Hires';
+    if (value === 'lossless') return 'KGC SQ';
+    if (value === 'exhigh') return 'KGC 320';
+    if (value === 'standard') return 'KGC 128';
+    return 'KGC SQ';
   }
   if (value === 'jymaster') return '母带';
   if (value === 'hires') return '臻音';
@@ -193,6 +208,7 @@ function readPlaybackQualityPreference() {
     netease: PLAYBACK_QUALITY_DEFAULTS.netease,
     qq: PLAYBACK_QUALITY_DEFAULTS.qq,
     kugou: PLAYBACK_QUALITY_DEFAULTS.kugou,
+    kugouconcept: PLAYBACK_QUALITY_DEFAULTS.kugouconcept,
     qishui: PLAYBACK_QUALITY_DEFAULTS.qishui,
     spotify: PLAYBACK_QUALITY_DEFAULTS.spotify
   };
@@ -205,6 +221,7 @@ function readPlaybackQualityPreference() {
         netease: normalizePlaybackQualityForProvider(legacy, 'netease'),
         qq: normalizePlaybackQualityForProvider(legacy, 'qq'),
         kugou: normalizePlaybackQualityForProvider(legacy, 'kugou'),
+        kugouconcept: normalizePlaybackQualityForProvider(legacy, 'kugouconcept'),
         qishui: normalizePlaybackQualityForProvider(fallback.qishui, 'qishui'),
         spotify: normalizePlaybackQualityForProvider(fallback.spotify, 'spotify')
       };
@@ -215,6 +232,7 @@ function readPlaybackQualityPreference() {
       netease: normalizePlaybackQualityForProvider(parsed.netease || fallback.netease, 'netease'),
       qq: normalizePlaybackQualityForProvider(parsed.qq || fallback.qq, 'qq'),
       kugou: normalizePlaybackQualityForProvider(parsed.kugou || fallback.kugou || 'lossless', 'kugou'),
+      kugouconcept: normalizePlaybackQualityForProvider(parsed.kugouconcept || parsed.kugou || fallback.kugouconcept || 'lossless', 'kugouconcept'),
       qishui: normalizePlaybackQualityForProvider(parsed.qishui || fallback.qishui || 'standard', 'qishui'),
       spotify: normalizePlaybackQualityForProvider(parsed.spotify || fallback.spotify || 'standard', 'spotify')
     };
@@ -238,7 +256,7 @@ function updatePlaybackQualityUi() {
   var canUseSvip = provider === 'netease' && hasProviderSvip('netease', loginStatus);
   var displayQuality = provider === 'netease' && effectiveQuality === 'jymaster' && !canUseSvip ? 'hires' : effectiveQuality;
   if (label) label.textContent = playbackQualityShortLabel(displayQuality, provider);
-  var qualityProviderTitle = provider === 'spotify' ? 'Spotify 匹配源: ' : (provider === 'qishui' ? '汽水音质: ' : (provider === 'qq' ? 'QQ 音质: ' : (provider === 'kugou' ? '酷狗音质: ' : '网易云音质: ')));
+  var qualityProviderTitle = provider === 'spotify' ? 'Spotify 匹配源: ' : (provider === 'qishui' ? '汽水音质: ' : (provider === 'qq' ? 'QQ 音质: ' : (provider === 'kugouconcept' ? '概念版音质: ' : (provider === 'kugou' ? '酷狗音质: ' : '网易云音质: '))));
   if (btn) btn.title = qualityProviderTitle + playbackQualityLabel(displayQuality, provider) +
     (provider === 'netease' && currentQuality === 'jymaster' && !canUseSvip ? ' · 超清母带需网易云 SVIP' : '');
   if (btn && runtimeCapQuality) btn.title += ' | 当前歌曲最高: ' + playbackQualityLabel(runtimeCapQuality, provider);

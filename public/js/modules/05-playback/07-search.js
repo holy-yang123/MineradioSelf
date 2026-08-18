@@ -446,14 +446,15 @@ function songProviderKey(song) {
   if (song && (song.provider === 'spotify' || song.source === 'spotify' || song.type === 'spotify' || song.spotifyId || song.spotifyUri)) return 'spotify';
   if (song && (song.provider === 'qq' || song.source === 'qq' || song.type === 'qq')) return 'qq';
   if (song && (song.provider === 'qishui' || song.source === 'qishui' || song.type === 'qishui')) return 'qishui';
+  if (song && (song.provider === 'kugouconcept' || song.source === 'kugouconcept' || song.type === 'kugouconcept')) return 'kugouconcept';
   if (song && (song.provider === 'kugou' || song.source === 'kugou' || song.type === 'kugou' || song.hash || song.audioHash)) return 'kugou';
   return 'netease';
 }
 function songSourceTagHtml(song, opts) {
   opts = opts || {};
   var rawKey = song && (song.resolvedPlaybackProvider || song.playbackProvider || song.audioProvider || song.providerResolved || '');
-  var key = /^(netease|qq|kugou|qishui|spotify)$/.test(String(rawKey || '')) ? String(rawKey) : songProviderKey(song);
-  var label = key === 'qq' ? 'QQ' : (key === 'kugou' ? 'KG' : (key === 'qishui' ? 'QS' : (key === 'spotify' ? 'SP' : 'NE')));
+  var key = /^(netease|qq|kugou|kugouconcept|qishui|spotify)$/.test(String(rawKey || '')) ? String(rawKey) : songProviderKey(song);
+  var label = key === 'qq' ? 'QQ' : (key === 'kugou' ? 'KG' : (key === 'kugouconcept' ? 'KGC' : (key === 'qishui' ? 'QS' : (key === 'spotify' ? 'SP' : 'NE'))));
   if (opts.switcher) {
     return '<button type="button" class="tag-source ' + key + ' control-source-chip" title="切换音源" aria-haspopup="true" onclick="toggleControlSourceSwitcher(event)">' + label + '</button>';
   }
@@ -698,11 +699,7 @@ window.addEventListener('resize', function () {
 });
 function songRequiresVip(song) {
   song = song || {};
-  if (song.fee === 1 || song.vip === true || song.isVip === true || song.isVIP === true) return true;
-  if (song.vipRequired === true || song.needVip === true || song.need_vip === true || song.onlyVipPlayable === true || song.only_vip_playable === true) return true;
-  if (song.trial === true || song.preview === true) return true;
-  var labelInfo = song.label_info || song.labelInfo || {};
-  if (labelInfo.only_vip_playable === true || labelInfo.onlyVipPlayable === true || labelInfo.vip === true) return true;
+  var provider = typeof songProviderKey === 'function' ? songProviderKey(song) : String(song.provider || song.source || song.type || '');
   var restriction = song.restriction || {};
   var text = [
     song.category,
@@ -714,6 +711,14 @@ function songRequiresVip(song) {
     restriction.error,
     restriction.message,
   ].join(' ');
+  if (provider === 'kugouconcept') {
+    return /vip_required|paid_required|trial_only|need_vip|only_vip/i.test(text);
+  }
+  if (song.fee === 1 || song.vip === true || song.isVip === true || song.isVIP === true) return true;
+  if (song.vipRequired === true || song.needVip === true || song.need_vip === true || song.onlyVipPlayable === true || song.only_vip_playable === true) return true;
+  if (song.trial === true || song.preview === true) return true;
+  var labelInfo = song.label_info || song.labelInfo || {};
+  if (labelInfo.only_vip_playable === true || labelInfo.onlyVipPlayable === true || labelInfo.vip === true) return true;
   return /vip_required|paid_required|trial_only|need_vip|only_vip|vip/i.test(text);
 }
 function songVipTagHtml(song) {

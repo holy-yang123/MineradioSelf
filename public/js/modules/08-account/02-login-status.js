@@ -117,7 +117,7 @@ async function refreshLoginStatus(force) {
       syncLikeStatusForSongs(playQueue.concat(playlist || []));
     } else {
       neteasePlaylists = [];
-      userPlaylists = qqPlaylists.concat(kugouPlaylists || [], qishuiPlaylists || [], spotifyPlaylists || []);
+      userPlaylists = qqPlaylists.concat(kugouPlaylists || [], kugouConceptPlaylists || [], qishuiPlaylists || [], spotifyPlaylists || []);
       playlistCatalogRevision += 1;
       myPodcastCollections = [];
       myPodcastItems = {};
@@ -373,6 +373,72 @@ function startKugouLoginStatusAutoRefresh() {
   if (kugouLoginAutoRefreshTimer) clearInterval(kugouLoginAutoRefreshTimer);
   kugouLoginAutoRefreshTimer = setInterval(function () {
     refreshKugouLoginStatus().catch(function (e) { console.warn('Kugou login auto refresh failed:', e); });
+  }, 45000);
+}
+
+function normalizeKugouConceptLoginStatus(info) {
+  var fallback = { provider: 'kugouconcept', loggedIn: false, preview: false, nickname: '酷狗概念版', userId: '', avatar: '', vipType: 0, svipType: 0, vipLevel: 'none', isVip: false, isSvip: false, stale: false, playbackKeyReady: false };
+  var normalizedLevel = info && info.loggedIn ? providerVipLevel('kugouconcept', info) : (info && (info.vipLevel || info.vip_level) || 'none');
+  if (!info || !info.loggedIn) return Object.assign({}, fallback, info || {}, {
+    provider: 'kugouconcept',
+    loggedIn: false,
+    nickname: info && info.nickname || fallback.nickname,
+    userId: info && (info.userId || info.userid) || '',
+    avatar: info && info.avatar || '',
+    vipType: Number(info && (info.vipType || info.vip_type) || 0) || 0,
+    svipType: Number(info && (info.svipType || info.svip_type) || 0) || 0,
+    vipLevel: normalizedLevel,
+    isVip: normalizedLevel !== 'none' || !!(info && info.isVip),
+    isSvip: normalizedLevel === 'svip' || !!(info && info.isSvip),
+    stale: !!(info && info.stale),
+    playbackKeyReady: !!(info && (info.playbackReady || info.playbackKeyReady))
+  });
+  return Object.assign({}, fallback, info, {
+    provider: 'kugouconcept',
+    loggedIn: true,
+    nickname: info.nickname || fallback.nickname,
+    userId: info.userId || info.userid || '',
+    avatar: info.avatar || '',
+    vipType: Number(info.vipType || info.vip_type || 0) || 0,
+    svipType: Number(info.svipType || info.svip_type || 0) || 0,
+    vipLevel: normalizedLevel,
+    isVip: normalizedLevel !== 'none' || !!info.isVip,
+    isSvip: normalizedLevel === 'svip' || !!info.isSvip,
+    playbackKeyReady: !!(info.playbackReady || info.playbackKeyReady),
+    stale: !!info.stale
+  });
+}
+async function refreshKugouConceptLoginStatus() {
+  try {
+    var info = await apiJson('/api/kugouconcept/login/status?t=' + Date.now());
+    var prevLogged = !!kugouConceptLoginStatus.loggedIn;
+    kugouConceptLoginStatus = normalizeKugouConceptLoginStatus(info);
+    auditProviderVipState('kugouconcept', kugouConceptLoginStatus);
+    if (!kugouConceptLoginStatus.loggedIn) {
+      if (prevLogged || kugouConceptLoginWasLoggedIn) showToast(kugouConceptLoginStatus.stale ? '酷狗概念版登录已失效' : '酷狗概念版已掉登录');
+      kugouConceptPlaylists = [];
+      userPlaylists = userPlaylists.filter(function (pl) { return pl.provider !== 'kugouconcept'; });
+      playlistCatalogRevision += 1;
+    } else if (!userPlaylists.some(function (pl) { return pl && pl.provider === 'kugouconcept'; })) {
+      refreshUserPlaylists(true);
+    } else if (kugouConceptLoginStatus.stale) {
+      showToast('酷狗概念版登录状态可能已失效');
+    }
+    kugouConceptLoginWasLoggedIn = !!kugouConceptLoginStatus.loggedIn;
+    if (kugouConceptLoginStatus.loggedIn && !hasPlatformLogin(activeAccountProvider)) activeAccountProvider = 'kugouconcept';
+    renderUserBtn();
+    return kugouConceptLoginStatus;
+  } catch (e) {
+    console.warn('Kugou concept login status failed:', e);
+    kugouConceptLoginStatus = normalizeKugouConceptLoginStatus(null);
+    renderUserBtn();
+    return kugouConceptLoginStatus;
+  }
+}
+function startKugouConceptLoginStatusAutoRefresh() {
+  if (kugouConceptLoginAutoRefreshTimer) clearInterval(kugouConceptLoginAutoRefreshTimer);
+  kugouConceptLoginAutoRefreshTimer = setInterval(function () {
+    refreshKugouConceptLoginStatus().catch(function (e) { console.warn('Kugou concept login auto refresh failed:', e); });
   }, 45000);
 }
 

@@ -4,6 +4,7 @@ function playbackProviderLabel(song) {
   var provider = songProviderKey(song);
   if (provider === 'qq') return 'QQ 音乐';
   if (provider === 'kugou') return '酷狗音乐';
+  if (provider === 'kugouconcept') return '酷狗概念版';
   if (provider === 'qishui') return '汽水音乐';
   if (provider === 'spotify') return 'Spotify';
   return '网易云';
@@ -239,13 +240,19 @@ function removeSourceFallbackCard(card) {
 function showSourceFallbackNotice(title, body) {
   var stack = ensureSourceFallbackStack();
   if (stack) {
+    var noticeTitle = title || '自动换源';
+    var duplicate = Array.prototype.slice.call(stack.children || []).some(function (card) {
+      var existingTitle = card.querySelector && card.querySelector('.source-fallback-title');
+      return existingTitle && existingTitle.textContent === noticeTitle;
+    });
+    if (duplicate) return;
     var card = document.createElement('div');
     card.className = 'source-fallback-card';
     var head = document.createElement('div');
     head.className = 'source-fallback-head';
     var titleElNew = document.createElement('div');
     titleElNew.className = 'source-fallback-title';
-    titleElNew.textContent = title || '自动换源';
+    titleElNew.textContent = noticeTitle;
     var close = document.createElement('button');
     close.className = 'source-fallback-close';
     close.type = 'button';
@@ -464,7 +471,7 @@ function sourceFallbackProviderReady(provider) {
   if (SOURCE_FALLBACK_DIRECT_PROVIDERS.indexOf(provider) < 0) return false;
   var status = typeof platformStatus === 'function' ? platformStatus(provider) : null;
   if (!status || !status.loggedIn) return false;
-  if (provider === 'qq' || provider === 'kugou') return status.playbackKeyReady === true;
+  if (provider === 'qq' || provider === 'kugou' || provider === 'kugouconcept') return status.playbackKeyReady === true;
   return true;
 }
 function alternatePlaybackProviders(song) {
@@ -613,6 +620,7 @@ async function skipFailedQueueItem(idx, token, message, opts) {
     return settleSourceFallbackTerminal(idx, token, '自动恢复已达到时间上限，请稍后手动重试。', terminalOpts);
   }
   hideLoading();
+  forcePlaybackControlsInteractive();
   markQueueItemPlaybackFailed(idx, recovery);
   var currentRecoveryKey = sourceFallbackRecoveryContentKey(playQueue[idx]);
   if (currentRecoveryKey) recovery.visitedSongKeys[currentRecoveryKey] = true;
@@ -623,6 +631,9 @@ async function skipFailedQueueItem(idx, token, message, opts) {
     return settleSourceFallbackTerminal(idx, token, '', terminalOpts);
   }
   if (recovery.queueAdvances >= SOURCE_FALLBACK_MAX_QUEUE_ADVANCES) {
+    return settleSourceFallbackTerminal(idx, token, '已停止自动切换，避免无可用音源时反复扫描整条队列。', terminalOpts);
+  }
+  if (sourceFallbackRecoveryRemainingMs(recovery) < 2500) {
     return settleSourceFallbackTerminal(idx, token, '已停止自动切换，避免无可用音源时反复扫描整条队列。', terminalOpts);
   }
   var nextIdx = nextUnblockedQueueIndex(idx, recovery);

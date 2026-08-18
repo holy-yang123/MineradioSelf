@@ -90,6 +90,21 @@ const {
   kugouAudioReferer,
 } = require('./kugou-api');
 const {
+  handleKugouConceptQrKey,
+  handleKugouConceptQrCreate,
+  handleKugouConceptQrCheck,
+  getKugouConceptLoginInfo,
+  handleKugouConceptUserPlaylists,
+  handleKugouConceptPlaylistTracks,
+  handleKugouConceptSongUrl,
+  handleKugouConceptLyric,
+  normalizeKugouConceptCookieInput,
+  clearKugouConceptSessionCaches,
+  kugouConceptCookieHasLogin,
+  kugouConceptCookieHasPlayback,
+  extractKugouConceptAuth,
+} = require('./kugou-concept-api');
+const {
   getQishuiStatus,
   handleQishuiStatus,
   normalizeQishuiCookieInput,
@@ -145,6 +160,10 @@ const LOGIN_EASTER_EGG_PROTECTED_ROUTES = new Set([
   '/api/login/qr/check',
   '/api/qq/login/cookie',
   '/api/kugou/login/cookie',
+  '/api/kugouconcept/login/cookie',
+  '/api/kugouconcept/login/qr/key',
+  '/api/kugouconcept/login/qr/create',
+  '/api/kugouconcept/login/qr/check',
   '/api/qishui/login/qrcode',
   '/api/qishui/login/check',
   '/api/spotify/config',
@@ -153,6 +172,7 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const DEFAULT_COOKIE_FILE = path.join(__dirname, '.cookie');
 const DEFAULT_QQ_COOKIE_FILE = path.join(__dirname, '.qq-cookie');
 const DEFAULT_KUGOU_COOKIE_FILE = path.join(__dirname, '.kugou-cookie');
+const DEFAULT_KUGOU_CONCEPT_COOKIE_FILE = path.join(__dirname, '.kugou-concept-cookie');
 const DEFAULT_QISHUI_COOKIE_FILE = path.join(__dirname, '.qishui-cookie');
 const BEATMAP_CACHE_DIR = process.env.MINERADIO_BEAT_CACHE_DIR || 'D:\\MineradioCache\\beatmaps';
 const CUEFIELD_FEEDBACK_FILE = process.env.CUEFIELD_FEEDBACK_FILE || path.join(__dirname, 'data', 'cuefield-feedback.jsonl');
@@ -319,6 +339,9 @@ function getQQCookieFile() {
 function getKugouCookieFile() {
   return process.env.KUGOU_COOKIE_FILE || DEFAULT_KUGOU_COOKIE_FILE;
 }
+function getKugouConceptCookieFile() {
+  return process.env.KUGOU_CONCEPT_COOKIE_FILE || DEFAULT_KUGOU_CONCEPT_COOKIE_FILE;
+}
 function getQishuiCookieFile() {
   return process.env.QISHUI_COOKIE_FILE || DEFAULT_QISHUI_COOKIE_FILE;
 }
@@ -339,6 +362,7 @@ const configuredCookieStores = {
   netease: { file: '', value: '', getFile: getCookieFile },
   qq: { file: '', value: '', getFile: getQQCookieFile },
   kugou: { file: '', value: '', getFile: getKugouCookieFile },
+  kugouconcept: { file: '', value: '', getFile: getKugouConceptCookieFile },
   qishui: { file: '', value: '', getFile: getQishuiCookieFile },
 };
 function refreshConfiguredCookieStore(store, force) {
@@ -375,6 +399,12 @@ function saveKugouCookie(c) {
   clearKugouSessionCaches();
 }
 
+let kugouConceptCookie = '';
+function saveKugouConceptCookie(c) {
+  kugouConceptCookie = saveConfiguredCookieStore(configuredCookieStores.kugouconcept, normalizeCookieHeader(c) || rawCookieFallback(c));
+  clearKugouConceptSessionCaches();
+}
+
 let qishuiCookie = '';
 function saveQishuiCookie(c) {
   qishuiCookie = saveConfiguredCookieStore(configuredCookieStores.qishui, normalizeQishuiCookieInput(c) || normalizeCookieHeader(c) || rawCookieFallback(c));
@@ -383,6 +413,7 @@ function refreshConfiguredCookieStores(force) {
   userCookie = refreshConfiguredCookieStore(configuredCookieStores.netease, force);
   qqCookie = refreshConfiguredCookieStore(configuredCookieStores.qq, force);
   kugouCookie = refreshConfiguredCookieStore(configuredCookieStores.kugou, force);
+  kugouConceptCookie = refreshConfiguredCookieStore(configuredCookieStores.kugouconcept, force);
   qishuiCookie = refreshConfiguredCookieStore(configuredCookieStores.qishui, force);
 }
 function refreshQQConfiguredCookieStore(force) {
@@ -395,6 +426,7 @@ function clearAllRuntimeLoginCredentials(reason) {
   userCookie = '';
   qqCookie = '';
   kugouCookie = '';
+  kugouConceptCookie = '';
   qishuiCookie = '';
   Object.keys(configuredCookieStores).forEach((key) => {
     configuredCookieStores[key].value = '';
@@ -403,6 +435,7 @@ function clearAllRuntimeLoginCredentials(reason) {
   qqVipInfoCache.clear();
   clearQQLikedPlaylistCoverCache();
   clearKugouSessionCaches();
+  clearKugouConceptSessionCaches();
   const qishui = clearQishuiAccessToken();
   const spotify = clearSpotifyToken();
   return {
@@ -5619,6 +5652,145 @@ const server = http.createServer(async (req, res) => {
   if (pn === '/api/kugou/logout') {
     saveKugouCookie('');
     sendJSON(res, { provider: 'kugou', loggedIn: false, ok: true });
+    return;
+  }
+
+  if (pn === '/api/kugouconcept/login/status') {
+    try {
+      sendJSON(res, await getKugouConceptLoginInfo(kugouConceptCookie));
+    } catch (err) {
+      console.error('[KugouConceptLoginStatus]', err);
+      sendJSON(res, { provider: 'kugouconcept', loggedIn: false, error: err.message }, 500);
+    }
+    return;
+  }
+
+  if (pn === '/api/kugouconcept/login/cookie') {
+    try {
+      const body = await readRequestBody(req);
+      const raw = body.cookie || body.data || body.text || '';
+      const normalized = normalizeKugouConceptCookieInput(raw);
+      const auth = extractKugouConceptAuth(normalized);
+      if (!auth.loggedIn && !parseCookieString(normalized).kg_mid) {
+        sendJSON(res, { provider: 'kugouconcept', loggedIn: false, error: 'INVALID_KUGOU_CONCEPT_COOKIE', message: '酷狗概念版 cookie 无效或缺少登录标识' }, 400);
+        return;
+      }
+      saveKugouConceptCookie(normalized);
+      const info = await getKugouConceptLoginInfo(kugouConceptCookie);
+      sendJSON(res, { ...info, saved: true, partial: auth.loggedIn && !auth.playbackReady });
+    } catch (err) {
+      console.error('[KugouConceptLoginCookie]', err);
+      sendJSON(res, { provider: 'kugouconcept', loggedIn: false, error: err.message }, 500);
+    }
+    return;
+  }
+
+  if (pn === '/api/kugouconcept/logout') {
+    saveKugouConceptCookie('');
+    sendJSON(res, { provider: 'kugouconcept', loggedIn: false, ok: true });
+    return;
+  }
+
+  if (pn === '/api/kugouconcept/login/qr/key') {
+    try {
+      sendJSON(res, await handleKugouConceptQrKey());
+    } catch (err) {
+      console.error('[KugouConceptQrKey]', err);
+      sendJSON(res, { provider: 'kugouconcept', error: err.message }, 500);
+    }
+    return;
+  }
+
+  if (pn === '/api/kugouconcept/login/qr/create') {
+    try {
+      const key = url.searchParams.get('key') || '';
+      sendJSON(res, await handleKugouConceptQrCreate(key));
+    } catch (err) {
+      console.error('[KugouConceptQrCreate]', err);
+      sendJSON(res, { provider: 'kugouconcept', error: err.message }, 500);
+    }
+    return;
+  }
+
+  if (pn === '/api/kugouconcept/login/qr/check') {
+    try {
+      const key = url.searchParams.get('key') || '';
+      const result = await handleKugouConceptQrCheck(key);
+      if (result.loggedIn && result.cookie) {
+        saveKugouConceptCookie(result.cookie);
+        const info = await getKugouConceptLoginInfo(kugouConceptCookie);
+        sendJSON(res, { ...result, ...info, saved: true });
+        return;
+      }
+      sendJSON(res, result);
+    } catch (err) {
+      console.error('[KugouConceptQrCheck]', err);
+      sendJSON(res, { provider: 'kugouconcept', loggedIn: false, error: err.message }, 500);
+    }
+    return;
+  }
+
+  if (pn === '/api/kugouconcept/user/playlists') {
+    try {
+      sendJSON(res, await handleKugouConceptUserPlaylists(kugouConceptCookie));
+    } catch (err) {
+      console.error('[KugouConceptUserPlaylists]', err);
+      sendJSON(res, { provider: 'kugouconcept', loggedIn: false, error: err.message, playlists: [] }, 500);
+    }
+    return;
+  }
+
+  if (pn === '/api/kugouconcept/playlist/tracks') {
+    try {
+      const id = url.searchParams.get('id') || url.searchParams.get('global_collection_id') || '';
+      const paged = url.searchParams.has('limit') || url.searchParams.has('offset');
+      const limit = Math.max(10, Math.min(50, parseInt(url.searchParams.get('limit') || '50', 10) || 50));
+      const offset = Math.max(0, parseInt(url.searchParams.get('offset') || '0', 10) || 0);
+      sendJSON(res, await handleKugouConceptPlaylistTracks(id, kugouConceptCookie, paged ? { limit, offset, paged: true } : {}));
+    } catch (err) {
+      console.error('[KugouConceptPlaylistTracks]', err);
+      sendJSON(res, { provider: 'kugouconcept', error: err.message, tracks: [] }, 500);
+    }
+    return;
+  }
+
+  if (pn === '/api/kugouconcept/song/url') {
+    try {
+      const info = await handleKugouConceptSongUrl({
+        hash: url.searchParams.get('hash') || url.searchParams.get('id') || '',
+        albumId: url.searchParams.get('albumId') || url.searchParams.get('album_id') || '',
+        albumAudioId: url.searchParams.get('albumAudioId') || url.searchParams.get('album_audio_id') || url.searchParams.get('mixSongId') || '',
+        mixSongId: url.searchParams.get('mixSongId') || url.searchParams.get('albumAudioId') || url.searchParams.get('album_audio_id') || '',
+        hqHash: url.searchParams.get('hqHash') || url.searchParams.get('hq_hash') || '',
+        sqHash: url.searchParams.get('sqHash') || url.searchParams.get('sq_hash') || '',
+        resHash: url.searchParams.get('resHash') || url.searchParams.get('res_hash') || '',
+        quality: url.searchParams.get('quality') || '',
+        vipRequired: url.searchParams.get('vipRequired') || '',
+        needVip: url.searchParams.get('needVip') || url.searchParams.get('need_vip') || '',
+        onlyVipPlayable: url.searchParams.get('onlyVipPlayable') || url.searchParams.get('only_vip_playable') || '',
+        privilege: url.searchParams.get('privilege') || url.searchParams.get('mediaPrivilege') || url.searchParams.get('media_privilege') || '',
+        fee: url.searchParams.get('fee') || '',
+      }, kugouConceptCookie);
+      sendJSON(res, info);
+    } catch (err) {
+      console.error('[KugouConceptSongUrl]', err);
+      sendJSON(res, { provider: 'kugouconcept', url: '', playable: false, error: err.message }, 500);
+    }
+    return;
+  }
+
+  if (pn === '/api/kugouconcept/lyric') {
+    try {
+      const hash = url.searchParams.get('hash') || url.searchParams.get('id') || '';
+      const albumAudioId = url.searchParams.get('albumAudioId') || url.searchParams.get('album_audio_id') || '';
+      const duration = url.searchParams.get('duration') || '';
+      if (!hash) { sendJSON(res, { provider: 'kugouconcept', error: 'Missing Kugou hash', lyric: '' }, 400); return; }
+      const data = await handleKugouConceptLyric(hash, albumAudioId, duration);
+      sendJSON(res, Object.assign({ provider: 'kugouconcept' }, data));
+    } catch (err) {
+      console.error('[KugouConceptLyric]', err);
+      sendJSON(res, { provider: 'kugouconcept', error: err.message, lyric: '' }, 500);
+    }
     return;
   }
 

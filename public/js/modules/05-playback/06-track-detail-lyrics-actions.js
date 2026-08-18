@@ -13,6 +13,7 @@ function songSourceLabel(song) {
   if (song.provider === 'spotify' || song.source === 'spotify' || song.type === 'spotify' || song.spotifyId || song.spotifyUri) return 'Spotify';
   if (song.provider === 'qq' || song.source === 'qq' || song.type === 'qq') return 'QQ 音乐';
   if (song.provider === 'qishui' || song.source === 'qishui' || song.type === 'qishui') return '汽水音乐';
+  if (song.provider === 'kugouconcept' || song.source === 'kugouconcept' || song.type === 'kugouconcept') return '酷狗概念版';
   if (song.provider === 'kugou' || song.source === 'kugou' || song.type === 'kugou' || song.hash || song.audioHash) return '酷狗音乐';
   if (song.type === 'local') return '本地上传';
   if (song.type === 'podcast' || song.source === 'podcast') return '网易云播客';
@@ -1192,6 +1193,7 @@ function songAccountProvider(song) {
   if (song.provider === 'spotify' || song.source === 'spotify' || song.type === 'spotify' || song.spotifyId || song.spotifyUri) return 'spotify';
   if (song.provider === 'qq' || song.source === 'qq' || song.type === 'qq') return 'qq';
   if (song.provider === 'qishui' || song.source === 'qishui' || song.type === 'qishui') return 'qishui';
+  if (song.provider === 'kugouconcept' || song.source === 'kugouconcept' || song.type === 'kugouconcept') return 'kugouconcept';
   if (song.provider === 'kugou' || song.source === 'kugou' || song.type === 'kugou' || song.hash || song.audioHash) return 'kugou';
   return 'netease';
 }
@@ -1203,7 +1205,7 @@ function songAccountIdentityValues(song, provider) {
   song = song || {};
   provider = provider || songAccountProvider(song);
   var raw = [];
-  if (provider === 'kugou') {
+  if (provider === 'kugou' || provider === 'kugouconcept') {
     raw = [song.hash, song.audioHash, song.fileHash, song.providerSongId, song.id];
   } else if (provider === 'spotify') {
     raw = [song.spotifyId, song.providerSongId, song.id];
@@ -1234,18 +1236,19 @@ function songAccountStateKey(song) {
 }
 function playlistAccountProvider(playlist) {
   var provider = String(playlist && (playlist.provider || playlist.source) || '').toLowerCase();
-  return /^(netease|qq|kugou|qishui|spotify)$/.test(provider) ? provider : 'netease';
+  return /^(netease|qq|kugou|kugouconcept|qishui|spotify)$/.test(provider) ? provider : 'netease';
 }
 function songAccountLoginStatus(provider) {
   if (provider === 'spotify') return spotifyLoginStatus || {};
   if (provider === 'qishui') return qishuiLoginStatus || {};
+  if (provider === 'kugouconcept') return kugouConceptLoginStatus || {};
   if (provider === 'kugou') return kugouLoginStatus || {};
   if (provider === 'qq') return qqLoginStatus || {};
   return loginStatus || {};
 }
 function isSongAccountLoggedIn(provider) {
   var status = songAccountLoginStatus(provider);
-  if (provider === 'kugou') return !!(status.loggedIn && status.playbackKeyReady);
+  if (provider === 'kugou' || provider === 'kugouconcept') return !!(status.loggedIn && status.playbackKeyReady);
   if (provider === 'qishui') return !!(status.loggedIn && (status.webSession || status.cookieReady));
   return !!status.loggedIn;
 }

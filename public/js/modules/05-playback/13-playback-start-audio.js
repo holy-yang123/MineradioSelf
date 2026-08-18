@@ -14,9 +14,9 @@ function albumGaplessSongKey(song) {
     var albumId = song.albumId || song.album_id || '';
     return albumId ? 'netease:' + albumId : '';
   }
-  if (provider === 'kugou') {
+  if (provider === 'kugou' || provider === 'kugouconcept') {
     var kugouAlbumId = song.albumId || song.album_id || '';
-    return kugouAlbumId ? 'kugou:' + kugouAlbumId : '';
+    return kugouAlbumId ? (provider + ':' + kugouAlbumId) : '';
   }
   return '';
 }
@@ -562,8 +562,9 @@ async function resolveAlbumGaplessPlaybackData(song) {
   if (playbackProvider === 'qq') {
     return apiJson('/api/qq/song/url?mid=' + encodeURIComponent(song.mid || song.songmid || song.id || '') + '&mediaMid=' + encodeURIComponent(song.mediaMid || song.media_mid || '') + qqPlaybackEvidenceQuery(song) + qualityParam, { timeoutMs: 15000 });
   }
-  if (playbackProvider === 'kugou') {
-    return apiJson('/api/kugou/song/url?hash=' + encodeURIComponent(song.hash || song.fileHash || song.audioHash || song.id || '') +
+  if (playbackProvider === 'kugou' || playbackProvider === 'kugouconcept') {
+    var kugouSongUrl = playbackProvider === 'kugouconcept' ? '/api/kugouconcept/song/url' : '/api/kugou/song/url';
+    return apiJson(kugouSongUrl + '?hash=' + encodeURIComponent(song.hash || song.fileHash || song.audioHash || song.id || '') +
       '&albumId=' + encodeURIComponent(song.albumId || song.album_id || '') +
       '&albumAudioId=' + encodeURIComponent(song.albumAudioId || song.album_audio_id || song.mixSongId || '') +
       '&mixSongId=' + encodeURIComponent(song.mixSongId || '') +
@@ -1103,7 +1104,7 @@ async function playQueueAt(idx, opts) {
       markPlayPhase('source-url');
       var playbackProvider = normalizePlaybackProvider(songProviderKey(song));
       var isQQPlayback = playbackProvider === 'qq';
-      var isKugouPlayback = playbackProvider === 'kugou';
+      var isKugouPlayback = playbackProvider === 'kugou' || playbackProvider === 'kugouconcept';
       var isQishuiPlayback = playbackProvider === 'qishui';
       var isSpotifyPlayback = playbackProvider === 'spotify';
       var requestedQuality = normalizePlaybackQualityForProvider(opts.qualityOverride || getProviderPlaybackQuality(playbackProvider), playbackProvider);
@@ -1121,7 +1122,8 @@ async function playQueueAt(idx, opts) {
       } else if (isQQPlayback) {
         data = await apiJson('/api/qq/song/url?mid=' + encodeURIComponent(song.mid || song.songmid || song.id || '') + '&mediaMid=' + encodeURIComponent(song.mediaMid || song.media_mid || '') + qqPlaybackEvidenceQuery(song) + qualityParam, { timeoutMs: 15000 });
       } else if (isKugouPlayback) {
-        data = await apiJson('/api/kugou/song/url?hash=' + encodeURIComponent(song.hash || song.fileHash || song.audioHash || song.id || '') +
+        var kugouSongUrl = playbackProvider === 'kugouconcept' ? '/api/kugouconcept/song/url' : '/api/kugou/song/url';
+        data = await apiJson(kugouSongUrl + '?hash=' + encodeURIComponent(song.hash || song.fileHash || song.audioHash || song.id || '') +
           '&albumId=' + encodeURIComponent(song.albumId || song.album_id || '') +
           '&albumAudioId=' + encodeURIComponent(song.albumAudioId || song.album_audio_id || song.mixSongId || '') +
           '&mixSongId=' + encodeURIComponent(song.mixSongId || '') +

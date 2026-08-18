@@ -2042,6 +2042,12 @@ body.empty-home-active.diy-mode #search-area:not(.has-results) #search-mode-tabs
   background: rgba(86, 224, 255, .075)
 }
 
+.tag-source.kugouconcept {
+  color: #e4d0ff;
+  border-color: rgba(183, 148, 255, .30);
+  background: rgba(183, 148, 255, .075)
+}
+
 .tag-source.qishui {
   color: #d7ffe5;
   border-color: rgba(69, 214, 143, .30);
@@ -4339,6 +4345,11 @@ body.desktop-shell.empty-home-active.controls-visible #empty-home {
 .account-source-dot.kugou {
   background: #56e0ff;
   color: #56e0ff
+}
+
+.account-source-dot.kugouconcept {
+  background: #b794ff;
+  color: #b794ff
 }
 
 .account-source-dot.qishui {
@@ -9041,6 +9052,12 @@ body.login-guide-active #login-guide-canvas {
   color: #c9f5ff
 }
 
+.login-platform-tabs button.kugouconcept.active,
+.user-platform-tabs button.kugouconcept.active {
+  background: rgba(183, 148, 255, .16);
+  color: #ead9ff
+}
+
 .login-platform-tabs button.qishui.active,
 .user-platform-tabs button.qishui.active {
   background: rgba(69, 214, 143, .14);
@@ -9056,6 +9073,7 @@ body.login-guide-active #login-guide-canvas {
 .login-node-providers.login-platform-tabs button.netease.active,
 .login-node-providers.login-platform-tabs button.qq.active,
 .login-node-providers.login-platform-tabs button.kugou.active,
+.login-node-providers.login-platform-tabs button.kugouconcept.active,
 .login-node-providers.login-platform-tabs button.qishui.active,
 .login-node-providers.login-platform-tabs button.spotify.active {
   background: linear-gradient(135deg, rgba(255, 255, 255, .064), rgba(var(--fc-accent-rgb), .026));

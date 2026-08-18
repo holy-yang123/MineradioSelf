@@ -537,6 +537,43 @@ async function testKugouPlaybackEntitlementBoundary() {
     assert.strictEqual(status.membershipRights.maxQuality, 'lossless', 'Kugou VIP and SVIP quality rights must remain distinct');
   });
   assert(primaryNegativePaths.includes('/kugouvip/v2/batch_union_vipinfo'), 'Kugou must continue after a primary ordinary response');
+
+  const conceptCookie = 'userid=71007; token=concept-fixture-token; kg_mid=concept-mid';
+  let conceptUrlRequests = 0;
+  let conceptAppid = '';
+  let conceptFreePart = '';
+  await withHttpsMock(({ url }) => {
+    const parsed = new URL(url);
+    if (isKugouWebRoleInfoEndpoint(parsed.pathname)) return unknownKugouWebRoleInfo();
+    if (isKugouMembershipEndpoint(parsed.pathname)) {
+      return { body: { status: 1, data: { userid: '71007', is_vip: false, vip_type: 0, is_svip: false, svip_type: 0 } } };
+    }
+    if (parsed.pathname === '/v5/url') {
+      conceptUrlRequests += 1;
+      conceptAppid = parsed.searchParams.get('appid') || '';
+      conceptFreePart = parsed.searchParams.get('IsFreePart') || '';
+      assert.strictEqual(parsed.searchParams.get('pid'), '411', 'concept tracker must use lite pid 411');
+      assert(parsed.searchParams.get('signature'), 'concept tracker must send android signature');
+      assert.strictEqual(parsed.searchParams.get('page_id'), '967177915', 'concept tracker must send lite page_id');
+      return { body: { status: 1, url: 'https://media.example/kugou-concept-anonymous.mp3' } };
+    }
+    throw new Error('Unexpected Kugou concept playback request: ' + parsed.pathname);
+  }, async () => {
+    const result = await kugou.handleKugouSongUrl({
+      hash: 'concept-catalog-vip-hash',
+      vipRequired: true,
+      privilege: 10,
+      fee: 1,
+      quality: 'lossless',
+    }, conceptCookie, kugou.KUGOU_PLATFORM_LITE);
+    assert.strictEqual(result.playable, true, 'Kugou concept must still resolve catalog-VIP tracks that the official lite client can play');
+    assert.strictEqual(result.provider, 'kugouconcept', 'concept playback must stay on the concept provider');
+    assert.strictEqual(result.url, 'https://media.example/kugou-concept-anonymous.mp3');
+    assert.strictEqual(result.vipLevel, 'none', 'concept playback success must not invent Kugou VIP');
+  });
+  assert.strictEqual(conceptUrlRequests, 1, 'concept catalog-VIP tracks must reach the lite tracker instead of being pre-blocked');
+  assert.strictEqual(conceptAppid, '3116', 'concept playback must use the lite appid');
+  assert.strictEqual(conceptFreePart, '0', 'logged-in concept playback must request the full lite tracker response');
 }
 
 function testQishuiMembershipNormalization() {
