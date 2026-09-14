@@ -188,6 +188,16 @@ function markPlaybackQualityRuntimeCap(song, provider, ceiling, reason) {
   updatePlaybackQualityUi();
   return true;
 }
+// 清除指定歌曲在指定平台的运行时降级上限记录，以便重新探测或主动切换目标音质
+function clearPlaybackQualityRuntimeCapForSong(song, provider) {
+  provider = normalizePlaybackProvider(provider || songProviderKey(song));
+  if (!song || !playbackQualityRuntimeCaps) return;
+  var key = playbackQualityTrackKey(song, provider);
+  if (key && playbackQualityRuntimeCaps[key]) {
+    delete playbackQualityRuntimeCaps[key];
+    updatePlaybackQualityUi();
+  }
+}
 function playbackBitrateLabel(br) {
   br = Number(br) || 0;
   if (!br) return '';
@@ -263,20 +273,21 @@ function updatePlaybackQualityUi() {
   if (list) {
     list.innerHTML = playbackQualityOptions(provider).map(function (item) {
       var capLocked = playbackQualityAboveCap(item.key, provider, runtimeCapQuality);
-      var locked = !!(item.svip && !canUseSvip) || capLocked;
+      // 仅账号权益不足时硬禁用；针对降级上限保留样式提示并允许点击重新尝试切源
+      var locked = !!(item.svip && !canUseSvip);
       return '<button class="quality-option' + (item.svip ? ' svip-only' : '') + (capLocked ? ' cap-locked' : '') + (locked ? ' locked' : '') + '" data-quality="' + item.key + '" data-svip="' + (item.svip ? '1' : '0') + '" ' + (locked ? 'disabled ' : '') + 'onclick="setPlaybackQuality(\'' + item.key + '\')"><span>' + escHtml(item.title) + '</span><small>' + escHtml(capLocked ? ('当前最高 ' + playbackQualityLabel(runtimeCapQuality, provider)) : item.sub) + '</small></button>';
     }).join('');
   }
   document.querySelectorAll('.quality-option').forEach(function (option) {
     var q = normalizePlaybackQualityForProvider(option.dataset.quality, provider);
     var capLocked = playbackQualityAboveCap(q, provider, runtimeCapQuality);
-    var locked = (option.dataset.svip === '1' && !canUseSvip) || capLocked;
+    var locked = (option.dataset.svip === '1' && !canUseSvip);
     option.classList.toggle('active', q === displayQuality);
     option.classList.toggle('locked', locked);
     option.classList.toggle('cap-locked', capLocked);
     option.disabled = locked;
     if (capLocked) option.title = '当前歌曲最高: ' + playbackQualityLabel(runtimeCapQuality, provider);
-    option.title = locked ? '需要网易云 SVIP 账号' : playbackQualityLabel(q, provider);
+    else option.title = locked ? '需要网易云 SVIP 账号' : playbackQualityLabel(q, provider);
   });
   if (runtimeCapQuality) {
     document.querySelectorAll('.quality-option.cap-locked').forEach(function (option) {
@@ -288,12 +299,8 @@ function setPlaybackQuality(value) {
   var provider = currentPlaybackQualityProvider();
   var currentSong = Array.isArray(playQueue) && currentIdx >= 0 && currentIdx < playQueue.length ? playQueue[currentIdx] : null;
   var next = normalizePlaybackQualityForProvider(value, provider);
-  var cap = playbackQualityCapValue(currentSong, provider);
-  if (playbackQualityAboveCap(next, provider, cap)) {
-    showSourceFallbackNotice('音质已锁定上限', '当前歌曲最高可播 ' + playbackQualityLabel(cap, provider) + '，更高档位已禁用。');
-    updatePlaybackQualityUi();
-    return;
-  }
+  // 用户显式切换音质时，清理当前歌曲在该源的降级上限锁定，允许重新以新音质探测
+  clearPlaybackQualityRuntimeCapForSong(currentSong, provider);
   if (provider === 'netease' && next === 'jymaster' && !hasProviderSvip('netease', loginStatus)) {
     showToast(hasPlatformLogin('netease') ? '超清母带需要网易云 SVIP' : '登录网易云 SVIP 后可用超清母带');
     if (!hasPlatformLogin('netease')) openProviderLogin('netease');
@@ -310,7 +317,8 @@ function canReloadCurrentTrackForQuality() {
   if (!audio || !audio.src || audio.paused || audio.ended) return false;
   var song = playQueue[currentIdx];
   if (!song || song.type === 'local' || song.source === 'local') return false;
-  return songProviderKey(song) === 'netease' || songProviderKey(song) === 'qq' || songProviderKey(song) === 'kugou';
+  // 酷狗概念版（kugouconcept）支持在当前曲目即时切源并平滑续播
+  return songProviderKey(song) === 'netease' || songProviderKey(song) === 'qq' || songProviderKey(song) === 'kugou' || songProviderKey(song) === 'kugouconcept';
 }
 function applyPlaybackQualityToCurrentTrack(nextQuality, provider) {
   var song = currentIdx >= 0 && currentIdx < playQueue.length ? playQueue[currentIdx] : null;

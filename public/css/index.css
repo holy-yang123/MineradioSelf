@@ -2276,7 +2276,7 @@ body.simple-mode #search-results {
   max-height: min(420px, calc(100vh - 210px))
 }
 
-body.simple-mode #quality-control,
+/* 简约模式下依然常驻显示音质选择徽标，方便随时查看与切换品质 */
 body.simple-mode #controls-hide-btn,
 body.simple-mode .fullscreen-toggle-btn {
   display: none !important

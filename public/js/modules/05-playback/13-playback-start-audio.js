@@ -1164,7 +1164,8 @@ async function playQueueAt(idx, opts) {
       var requestedQuality = normalizePlaybackQualityForProvider(opts.qualityOverride || getProviderPlaybackQuality(playbackProvider), playbackProvider);
       if (playbackProvider === 'netease' && requestedQuality === 'jymaster' && !hasProviderSvip('netease', loginStatus)) requestedQuality = 'hires';
       var runtimeQualityCap = playbackQualityCapValue(song, playbackProvider);
-      if (playbackQualityAboveCap(requestedQuality, playbackProvider, runtimeQualityCap)) {
+      // 用户主动切换音质时（qualitySwitch: true），放开旧的降级上限压制，允许向目标音质重新探测
+      if (!opts.qualitySwitch && playbackQualityAboveCap(requestedQuality, playbackProvider, runtimeQualityCap)) {
         requestedQuality = runtimeQualityCap;
       }
       var qualityParam = '&quality=' + encodeURIComponent(requestedQuality);
@@ -1211,6 +1212,11 @@ async function playQueueAt(idx, opts) {
         song.playbackLevel = data.level || song.playbackLevel || '';
         if (!data.sourceMatch) song.playbackSource = data.source || data.provider || song.playbackSource || '';
         if (playbackProvider === 'netease' && !data.sourceMatch) clearNeteaseSourceMatchMetadata(song);
+        // 回填后端解析并补齐的高音质 Hash 与专辑音频 ID，供后续切源与切音质使用
+        if (data.sqHash && !song.sqHash) song.sqHash = data.sqHash;
+        if (data.hqHash && !song.hqHash) song.hqHash = data.hqHash;
+        if (data.resHash && !song.resHash) song.resHash = data.resHash;
+        if (data.albumAudioId && !song.albumAudioId) song.albumAudioId = data.albumAudioId;
         song.trial = !!(song.trial || data.trial);
         song.vipRequired = !!(
           song.vipRequired ||

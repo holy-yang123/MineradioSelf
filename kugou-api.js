@@ -109,6 +109,8 @@ const kugouSongUrlCache = createKugouTtlCache(240, 15 * 60 * 1000);
 const kugouPlaylistTracksCache = createKugouTtlCache(24, 5 * 60 * 1000);
 const kugouProfileCache = createKugouTtlCache(24, 5 * 60 * 1000);
 const kugouVipCache = createKugouTtlCache(24, 5 * 60 * 1000);
+// 缓存歌曲详情（包含 SQ/HQ/Res 音质 Hash），避免重复请求详情接口
+const kugouSongDetailCache = createKugouTtlCache(300, 30 * 60 * 1000);
 const kugouVerifiedVipHistory = new Map();
 const KUGOU_VIP_STALE_POSITIVE_GRACE_MS = 10 * 60 * 1000;
 const KUGOU_H5_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
@@ -119,6 +121,7 @@ function clearKugouSessionCaches() {
   kugouPlaylistTracksCache.clear();
   kugouProfileCache.clear();
   kugouVipCache.clear();
+  kugouSongDetailCache.clear();
   kugouVerifiedVipHistory.clear();
 }
 
@@ -1185,12 +1188,13 @@ async function kugouPlayViaLiteTracker(hash, albumId, albumAudioId, cookie, requ
   const quality = kugouQualityParam(requestedQuality);
   const dfid = kugouRequestDfid(auth);
   const clienttime = Math.floor(Date.now() / 1000);
+  const clientver = Number(platformConfig.clientver) || 11440;
   const params = {
     dfid,
     mid: auth.mid,
     uuid: '-',
     appid: platformConfig.appid,
-    clientver: 11430,
+    clientver,
     clienttime,
     token: auth.token,
     userid: auth.userid,
@@ -1198,7 +1202,7 @@ async function kugouPlayViaLiteTracker(hash, albumId, albumAudioId, cookie, requ
     area_code: 1,
     hash: String(hash || '').toLowerCase(),
     ssa_flag: 'is_fromtrack',
-    version: 11430,
+    version: clientver,
     page_id: Number(platformConfig.trackerPageId) || 967177915,
     quality,
     album_audio_id: Number(albumAudioId || 0),
@@ -1360,6 +1364,41 @@ async function handleKugouSearch(keywords, limit, cookie, offset) {
   });
 }
 
+// 通过酷狗官方轻量歌曲信息接口自动反查补全歌曲各音质 Hash（SQ/HQ/Res）与 albumAudioId
+async function fetchKugouSongDetail(hash, cookie) {
+  const cleanHash = String(hash || '').trim().toLowerCase();
+  if (!cleanHash) return null;
+  return kugouSongDetailCache.wrap(cleanHash, null, async () => {
+    try {
+      const u = new URL('https://m.kugou.com/app/i/getSongInfo.php');
+      u.searchParams.set('cmd', 'playInfo');
+      u.searchParams.set('hash', cleanHash);
+      const json = await requestJson(u.toString(), {
+        timeoutMs: 3000,
+        headers: {
+          ...KUGOU_HEADERS,
+          Referer: 'https://m.kugou.com/',
+          Cookie: buildKugouRequestCookie(cookie),
+        },
+      });
+      if (!json || Number(json.errcode) !== 0) return null;
+      const extra = json.extra || {};
+      return {
+        hash: cleanHash,
+        songName: json.songName || '',
+        fileName: json.fileName || '',
+        albumAudioId: String(json.album_audio_id || '').trim(),
+        albumId: String(json.albumid || '').trim(),
+        sqHash: String(extra.sqhash || json.sqhash || '').trim(),
+        hqHash: String(extra['320hash'] || extra.hqhash || json.hqhash || '').trim(),
+        resHash: String(extra.highhash || '').trim(),
+      };
+    } catch (_) {
+      return null;
+    }
+  });
+}
+
 async function handleKugouSongUrl(params, cookie, platformConfig) {
   platformConfig = resolveKugouPlatform(platformConfig);
   const providerKey = platformConfig.provider;
@@ -1367,8 +1406,8 @@ async function handleKugouSongUrl(params, cookie, platformConfig) {
   params = params || {};
   const auth = extractKugouAuth(cookie);
   const hash = String(params.hash || params.fileHash || params.id || '').trim();
-  const albumId = String(params.albumId || params.album_id || '').trim();
-  const albumAudioId = resolveKugouAlbumAudioId(params);
+  let albumId = String(params.albumId || params.album_id || '').trim();
+  let albumAudioId = resolveKugouAlbumAudioId(params);
   const requestedQuality = normalizeQualityPreference(params.quality);
   if (!hash) {
     return { provider: providerKey, url: '', playable: false, error: 'MISSING_HASH', message: '缺少' + providerLabel + '歌曲 hash' };
@@ -1410,7 +1449,10 @@ async function handleKugouSongUrl(params, cookie, platformConfig) {
       hash,
     }, cookie, auth, membership);
   }
-  const effectiveQuality = kugouEffectiveQuality(requestedQuality, rightsMembership);
+  // 酷狗概念版在已登录状态下放开高音质限制，允许按用户请求的目标音质（Hi-Res/无损/320k）依次尝试候选 Hash
+  const effectiveQuality = (conceptPlayback && auth.playbackReady)
+    ? requestedQuality
+    : kugouEffectiveQuality(requestedQuality, rightsMembership);
   const cacheKey = [
     providerKey,
     kugouPlaybackCacheScope(auth, rightsMembership),
@@ -1420,32 +1462,60 @@ async function handleKugouSongUrl(params, cookie, platformConfig) {
     effectiveQuality,
   ].join(':');
   const cached = kugouSongUrlCache.get(cacheKey);
-  if (cached) {
+  // 若旧缓存记录为降级状态且当前请求高音质，不直接返回旧降级缓存，允许向下重新尝试高音质候选
+  if (cached && (!cached.qualityDowngraded || effectiveQuality === 'standard')) {
     return attachKugouPlaybackStatus(cached, cookie, auth, membership);
   }
   console.log('[KugouSongUrl] hash:', hash, 'album:', albumId, 'mix:', albumAudioId, 'auth:', auth.playbackReady ? 'ready' : 'guest', 'tier:', membership.vipLevel);
 
+  let sqHash = params.sqHash || params.sq_hash || '';
+  let hqHash = params.hqHash || params.hq_hash || '';
+  let resHash = params.resHash || params.res_hash || '';
+
+  // 当用户请求高于标准音质（如无损/320k/Hi-Res）且传入参数缺少高品质 Hash 时，自动调用官方轻量接口补全 Hash 与元数据
+  if (effectiveQuality !== 'standard' && !sqHash && !hqHash && !resHash) {
+    const detail = await fetchKugouSongDetail(hash, cookie);
+    if (detail) {
+      if (detail.sqHash) sqHash = detail.sqHash;
+      if (detail.hqHash) hqHash = detail.hqHash;
+      if (detail.resHash) resHash = detail.resHash;
+      if (!albumAudioId && detail.albumAudioId && /^\d+$/.test(detail.albumAudioId)) {
+        albumAudioId = Number(detail.albumAudioId);
+      }
+      if (!albumId && detail.albumId) albumId = detail.albumId;
+    }
+  }
+
   const candidates = hashCandidatesFromSong({
     FileHash: hash,
-    HQFileHash: params.hqHash || params.hq_hash || '',
-    SQFileHash: params.sqHash || params.sq_hash || '',
-    ResFileHash: params.resHash || params.res_hash || '',
+    HQFileHash: hqHash,
+    SQFileHash: sqHash,
+    ResFileHash: resHash,
   }, effectiveQuality);
   if (!candidates.length) candidates.push({ hash, level: 'standard', label: '标准' });
 
   function rememberKugouSongUrl(payload) {
     if (!payload || !payload.url) return null;
     const resolvedLevel = normalizeQualityPreference(payload.level || payload.__candidate && payload.__candidate.level || 'standard');
-    if (!membershipRights.canPlayVipTracks && resolvedLevel !== 'standard') return null;
-    if (membershipRights.canPlayVipTracks && !membershipRights.canPlaySvipTracks &&
-        (resolvedLevel === 'jymaster' || resolvedLevel === 'hires')) return null;
+    // 概念版由官方轻量网关自身鉴权并返回高品质流，不在此拦截非标准音质；普通酷狗平台仍严格检查 VIP 权益
+    if (!conceptPlayback) {
+      if (!membershipRights.canPlayVipTracks && resolvedLevel !== 'standard') return null;
+      if (membershipRights.canPlayVipTracks && !membershipRights.canPlaySvipTracks &&
+          (resolvedLevel === 'jymaster' || resolvedLevel === 'hires')) return null;
+    }
+    const isDowngraded = requestedQuality !== resolvedLevel;
     payload = Object.assign({}, payload, {
       requestedQuality,
       effectiveQuality,
-      qualityDowngraded: requestedQuality !== resolvedLevel,
+      qualityDowngraded: isDowngraded,
+      sqHash: sqHash || undefined,
+      hqHash: hqHash || undefined,
+      resHash: resHash || undefined,
+      albumAudioId: albumAudioId || undefined,
     });
     if (payload) delete payload.__candidate;
-    kugouSongUrlCache.set(cacheKey, payload);
+    // 发生音质降级时仅做短时缓存（15秒），成功达到目标音质时做长效缓存
+    kugouSongUrlCache.set(cacheKey, payload, isDowngraded ? 15 * 1000 : 15 * 60 * 1000);
     return attachKugouPlaybackStatus(payload, cookie, auth, membership);
   }
 
