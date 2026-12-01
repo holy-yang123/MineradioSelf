@@ -147,6 +147,48 @@ function isHiddenForBackgroundOptimization() {
 function isVisibleBackgroundMode() {
   return false;
 }
+function currentCssGuardLevel() {
+  if (typeof runtimeFrameGuardLevel === 'function') return Number(runtimeFrameGuardLevel()) || 0;
+  if (typeof frameGuardState !== 'undefined' && frameGuardState) return Number(frameGuardState.level) || 0;
+  return 0;
+}
+function applyCssCompositorBudget(budgetLevel, guardLevel) {
+  if (typeof document === 'undefined' || !document || !document.documentElement) return;
+  var root = document.documentElement;
+  if (!root.style || typeof root.setAttribute !== 'function') return;
+  var budget = (budgetLevel === undefined || budgetLevel === null || isNaN(Number(budgetLevel)))
+    ? runtimePerfBudgetLevel()
+    : Number(budgetLevel);
+  var guard = (guardLevel === undefined || guardLevel === null || isNaN(Number(guardLevel)))
+    ? currentCssGuardLevel()
+    : Number(guardLevel);
+  var baseCap = budget <= 0 ? 12 : (budget === 1 ? 18 : null);
+  var capPx = '';
+  var svgMode = 'on';
+  if (guard >= 2) {
+    capPx = '10px';
+    svgMode = 'off';
+  } else if (guard === 1) {
+    capPx = (baseCap === null ? 14 : Math.min(baseCap, 14)) + 'px';
+    svgMode = budget <= 1 ? 'off' : 'on';
+  } else if (budget <= 0) {
+    capPx = '12px';
+    svgMode = 'off';
+  } else if (budget === 1) {
+    capPx = '18px';
+    svgMode = 'on';
+  }
+  if (capPx) {
+    if (root.style.getPropertyValue('--mr-glass-blur-cap') !== capPx) {
+      root.style.setProperty('--mr-glass-blur-cap', capPx);
+    }
+  } else if (root.style.getPropertyValue('--mr-glass-blur-cap')) {
+    root.style.removeProperty('--mr-glass-blur-cap');
+  }
+  if (root.getAttribute('data-glass-svg') !== svgMode) {
+    root.setAttribute('data-glass-svg', svgMode);
+  }
+}
 function updateRenderPowerClasses() {
   document.body.classList.toggle('render-deep-sleep', isDeepBackgroundMode());
   document.body.classList.toggle('render-background-eco', isVisibleBackgroundMode());
@@ -404,6 +446,7 @@ function maybeTrimRuntimeCaches(now) {
   trimRuntimeCaches(deep ? (isBackgroundReleaseMode() ? 'release-frame' : 'deep-frame') : 'active-frame', deep);
 }
 function applyRendererPowerMode() {
+  applyCssCompositorBudget();
   if (typeof renderer === 'undefined' || !renderer) return;
   var deep = isDeepBackgroundMode();
   var width = deep ? 4 : Math.max(1, innerWidth);
@@ -444,6 +487,7 @@ function updateDesktopRuntimeState(state) {
 }
 function installRenderPowerHooks() {
   updateRenderPowerClasses();
+  applyCssCompositorBudget();
   if (window.desktopWindow && typeof window.desktopWindow.getGpuDiagnostics === 'function') {
     window.desktopWindow.getGpuDiagnostics().then(function (info) {
       runtimeGpuDiagnostics = info || null;
