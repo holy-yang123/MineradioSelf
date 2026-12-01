@@ -284,6 +284,7 @@ function markRenderInteraction(reason, holdMs) {
     typeof renderPerfState !== 'undefined' && renderPerfState &&
     (fixedForegroundFps == null || fixedForegroundFps === 0)
   ) renderPerfState.lastRenderAt = 0;
+  if (typeof wakeMainLoopFromIdle === 'function') wakeMainLoopFromIdle(reason || 'interaction');
 }
 function isRenderInteractionActive(now) {
   return (now || performance.now()) < renderInteractionBoostUntil;

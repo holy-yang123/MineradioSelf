@@ -20,6 +20,7 @@ var desktopRuntimeState = {
   embedded: false,
   interactive: false
 };
+var runtimePowerState = { onBattery: false };
 var renderPowerState = { mode: '', width: 0, height: 0, pixelRatio: 0 };
 var backgroundCacheTrimTimer = 0;
 var backgroundAppMemoryTrimTimer = 0;
@@ -378,6 +379,9 @@ function collectRuntimePerfSnapshot(now) {
       ? collectFrameGateSnapshot(mainFrameGates)
       : null,
     deepSleep: isDeepBackgroundMode(),
+    power: {
+      onBattery: !!(runtimePowerState && runtimePowerState.onBattery)
+    },
     probe: (window.__mineradioPerf && window.__mineradioPerf.summary)
       ? window.__mineradioPerf.summary()
       : null
@@ -497,6 +501,15 @@ function updateDesktopRuntimeState(state) {
   if (wasDeep && !isDeepBackgroundMode()) recoverVisualsAfterBackground('desktop-runtime-state');
   if (desktopRuntimeState.fullscreen !== wasFullscreen) scheduleMainRendererViewportRefresh('desktop-runtime-state');
 }
+function updateRuntimePowerState(nextState) {
+  if (!nextState || typeof nextState !== 'object') return;
+  var nextOnBattery = Boolean(nextState.onBattery);
+  if (runtimePowerState.onBattery === nextOnBattery) return;
+  runtimePowerState.onBattery = nextOnBattery;
+  if (typeof wakeMainLoopFromIdle === 'function') {
+    wakeMainLoopFromIdle('power-state');
+  }
+}
 function installRenderPowerHooks() {
   updateRenderPowerClasses();
   applyCssCompositorBudget();
@@ -531,6 +544,22 @@ function installRenderPowerHooks() {
     if (typeof window.desktopWindow.getState === 'function') {
       window.desktopWindow.getState().then(updateDesktopRuntimeState).catch(function () { });
     }
+  }
+  if (window.desktopWindow && typeof window.desktopWindow.onPowerStateChange === 'function') {
+    window.desktopWindow.onPowerStateChange(updateRuntimePowerState);
+  }
+  if (window.desktopWindow && typeof window.desktopWindow.getPowerState === 'function') {
+    window.desktopWindow.getPowerState().then(updateRuntimePowerState).catch(function () { });
+  } else if (typeof navigator !== 'undefined' && navigator && typeof navigator.getBattery === 'function') {
+    navigator.getBattery().then(function (battery) {
+      if (!battery) return;
+      updateRuntimePowerState({ onBattery: !battery.charging });
+      if (typeof battery.addEventListener === 'function') {
+        battery.addEventListener('chargingchange', function () {
+          updateRuntimePowerState({ onBattery: !battery.charging });
+        });
+      }
+    }).catch(function () { });
   }
 }
 

@@ -178,16 +178,44 @@ var mainFrameGates = {
 window.__mineradioMainFrameGates = mainFrameGates;
 var mainLoopBackgroundTimer = 0;
 var mainLoopAnimationRequested = false;
+var lastUserActivityAt = performance.now();
+var lastIdlePlaybackPausedAt = lastUserActivityAt;
+var mainLoopWasPlaying = false;
 function mainLoopDeepBackgroundSleeping() {
   return typeof isDeepBackgroundMode === 'function'
     && isDeepBackgroundMode()
     && !(typeof isLiveBackgroundKeepMode === 'function' && isLiveBackgroundKeepMode());
 }
-function mainLoopBackgroundDelayMs() {
-  if (!mainLoopDeepBackgroundSleeping()) return 0;
-  if (fx && (fx.desktopLyrics || fx.wallpaperMode)) return 250;
-  if (typeof isBackgroundReleaseMode === 'function' && isBackgroundReleaseMode()) return 1500;
-  return 1000;
+function isIdleStaticPowerSaveActive(now) {
+  if (!fx || fx.idlePowerSave === false) return false;
+  if (typeof playing !== 'undefined' && playing && typeof audio !== 'undefined' && audio && !audio.paused) return false;
+  if (typeof isDeepBackgroundMode === 'function' && isDeepBackgroundMode()) return false;
+  now = now || performance.now();
+  if (mainLoopInteractionActive(now)) return false;
+  if (typeof orbit !== 'undefined' && orbit && (orbit.rotating || orbit.recentering)) return false;
+  if (typeof freeCamera !== 'undefined' && freeCamera && freeCamera.active) return false;
+  if (typeof isProgressDragPreviewActive === 'function' && isProgressDragPreviewActive()) return false;
+  if (typeof isMainSceneCoveredBySplash === 'function' && isMainSceneCoveredBySplash()) return false;
+  var topo = (typeof MineradioSonicTopography !== 'undefined' && MineradioSonicTopography)
+    || (typeof window !== 'undefined' && window.MineradioSonicTopography);
+  if (topo && typeof topo.isTransitionIdle === 'function' && !topo.isTransitionIdle(fx)) return false;
+  var workshop = (typeof MineradioSonicWorkshop !== 'undefined' && MineradioSonicWorkshop)
+    || (typeof window !== 'undefined' && window.MineradioSonicWorkshop);
+  if (workshop && typeof workshop.isTransitionIdle === 'function' && !workshop.isTransitionIdle(fx)) return false;
+  var thresholdMs = (typeof runtimePowerState !== 'undefined' && runtimePowerState && runtimePowerState.onBattery)
+    ? 6000
+    : 12000;
+  var idleSince = Math.max(lastUserActivityAt, lastIdlePlaybackPausedAt);
+  return (now - idleSince) >= thresholdMs;
+}
+function mainLoopBackgroundDelayMs(now) {
+  if (mainLoopDeepBackgroundSleeping()) {
+    if (fx && (fx.desktopLyrics || fx.wallpaperMode)) return 250;
+    if (typeof isBackgroundReleaseMode === 'function' && isBackgroundReleaseMode()) return 1500;
+    return 1000;
+  }
+  if (isIdleStaticPowerSaveActive(now)) return 500;
+  return 0;
 }
 function requestMainLoopAnimationFrame() {
   if (mainLoopAnimationRequested) return;
@@ -195,7 +223,7 @@ function requestMainLoopAnimationFrame() {
   requestAnimationFrame(animate);
 }
 function scheduleNextMainLoopFrame() {
-  var delay = mainLoopBackgroundDelayMs();
+  var delay = mainLoopBackgroundDelayMs(performance.now());
   if (delay > 0) {
     if (mainLoopBackgroundTimer) return;
     mainLoopBackgroundTimer = setTimeout(function () {
@@ -205,6 +233,16 @@ function scheduleNextMainLoopFrame() {
     return;
   }
   requestMainLoopAnimationFrame();
+}
+function wakeMainLoopFromIdle(reason) {
+  lastUserActivityAt = performance.now();
+  if (mainLoopBackgroundTimer) {
+    clearTimeout(mainLoopBackgroundTimer);
+    mainLoopBackgroundTimer = 0;
+  }
+  if (!mainLoopDeepBackgroundSleeping()) {
+    requestMainLoopAnimationFrame();
+  }
 }
 function wakeMainLoopFromBackground() {
   if (mainLoopBackgroundTimer) {
@@ -220,9 +258,27 @@ function tickDeepBackgroundFrame(now, dt) {
   }
 }
 document.addEventListener('visibilitychange', function () {
-  if (!mainLoopDeepBackgroundSleeping()) wakeMainLoopFromBackground();
+  if (!mainLoopDeepBackgroundSleeping()) {
+    wakeMainLoopFromBackground();
+    wakeMainLoopFromIdle('visibilitychange');
+  }
 });
-window.addEventListener('focus', wakeMainLoopFromBackground);
+window.addEventListener('focus', function () {
+  wakeMainLoopFromBackground();
+  wakeMainLoopFromIdle('focus');
+});
+(function installIdlePowerWakeHooks() {
+  var passiveOpts = { passive: true };
+  ['pointerdown', 'pointermove', 'mousedown', 'wheel', 'keydown', 'touchstart'].forEach(function (evtName) {
+    window.addEventListener(evtName, function () {
+      wakeMainLoopFromIdle(evtName);
+    }, passiveOpts);
+  });
+  if (typeof audio !== 'undefined' && audio && typeof audio.addEventListener === 'function') {
+    audio.addEventListener('play', function () { wakeMainLoopFromIdle('audio-play'); });
+    audio.addEventListener('playing', function () { wakeMainLoopFromIdle('audio-playing'); });
+  }
+})();
 function mainLoopInteractionActive(now) {
   return (typeof isRenderInteractionActive === 'function') && isRenderInteractionActive(now);
 }
@@ -328,10 +384,17 @@ function shouldUpdateVisualPresetModule(mod, currentFx) {
 }
 function animate() {
   mainLoopAnimationRequested = false;
-  scheduleNextMainLoopFrame();
   var perfProbe = window.__mineradioPerf;
   var framePerfStart = performance.now();
-  var now = performance.now();
+  var now = framePerfStart;
+  var isPlayingNow = !!(typeof playing !== 'undefined' && playing && typeof audio !== 'undefined' && audio && !audio.paused);
+  if (isPlayingNow) {
+    lastUserActivityAt = now;
+  } else if (mainLoopWasPlaying) {
+    lastIdlePlaybackPausedAt = now;
+  }
+  mainLoopWasPlaying = isPlayingNow;
+  scheduleNextMainLoopFrame();
   if (mainLoopDeepBackgroundSleeping()) {
     var deepDt = Math.min((now - prevTime) / 1000, 0.25);
     prevTime = now;

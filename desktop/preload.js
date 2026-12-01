@@ -143,6 +143,13 @@ contextBridge.exposeInMainWorld('desktopWindow', {
     ipcRenderer.on('desktop-window-state', listener);
     return () => ipcRenderer.removeListener('desktop-window-state', listener);
   },
+  getPowerState: () => ipcRenderer.invoke('mineradio-get-power-state'),
+  onPowerStateChange: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, state) => callback(state || { onBattery: false });
+    ipcRenderer.on('mineradio-power-state', listener);
+    return () => ipcRenderer.removeListener('mineradio-power-state', listener);
+  },
 });
 
 window.addEventListener('DOMContentLoaded', () => {

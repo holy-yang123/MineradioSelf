@@ -4197,6 +4197,33 @@ ipcMain.handle('mineradio-get-gpu-diagnostics', () => {
   return getGpuDiagnostics();
 });
 
+function getSystemPowerState() {
+  let onBattery = false;
+  try {
+    if (powerMonitor && typeof powerMonitor.isOnBatteryPower === 'function') {
+      onBattery = Boolean(powerMonitor.isOnBatteryPower());
+    }
+  } catch (_e) {}
+  return { onBattery };
+}
+
+function broadcastPowerState(forcedOnBattery) {
+  const state = typeof forcedOnBattery === 'boolean'
+    ? { onBattery: forcedOnBattery }
+    : getSystemPowerState();
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('mineradio-power-state', state);
+  }
+  return state;
+}
+
+const handlePowerOnBattery = () => broadcastPowerState(true);
+const handlePowerOnAc = () => broadcastPowerState(false);
+
+ipcMain.handle('mineradio-get-power-state', () => {
+  return getSystemPowerState();
+});
+
 ipcMain.handle('mineradio-memory-get-snapshot', async () => {
   try {
     return {
@@ -6100,6 +6127,10 @@ if (!gotSingleInstanceLock) {
     screen.on('display-removed', handleDisplayLayoutChanged);
     powerMonitor.on('resume', () => restoreUnexpectedMainWindowVisibility(mainWindow, 'system-resume'));
     powerMonitor.on('unlock-screen', () => restoreUnexpectedMainWindowVisibility(mainWindow, 'screen-unlock'));
+    if (powerMonitor && typeof powerMonitor.on === 'function') {
+      powerMonitor.on('on-battery', handlePowerOnBattery);
+      powerMonitor.on('on-ac', handlePowerOnAc);
+    }
     await createWindow();
   }).catch((e) => reportWindowCreationFailure('Main', e));
 
@@ -6122,6 +6153,10 @@ if (!gotSingleInstanceLock) {
     clearWallpaperEngineCaptureGrant();
     wallpaperEngineLibrary.dispose();
     stopMemoryAutoTimer();
+    if (powerMonitor && typeof powerMonitor.removeListener === 'function') {
+      powerMonitor.removeListener('on-battery', handlePowerOnBattery);
+      powerMonitor.removeListener('on-ac', handlePowerOnAc);
+    }
     unregisterFullDesktopEscapeShortcut();
     unregisterMineradioGlobalHotkeys();
     closeDesktopLyricsWindow();
