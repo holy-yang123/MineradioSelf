@@ -659,7 +659,7 @@ function animate() {
   if (perfProbe && perfProbe.markSince) perfProbe.markSince('camera.update', cameraPerfStart);
 
   // v7.2 旋转 = 头部+眼球追踪 + 鼠标/手势拖动 + 惯性
-  tickGestureRotation(dt);
+  if (typeof tickGestureRotation === 'function') tickGestureRotation(dt);
   var skullPresetActive = fx && fx.preset === SKULL_PRESET_INDEX;
   var workshopPresetActive = window.MineradioSonicWorkshop && MineradioSonicWorkshop.isActive(fx);
   var presetUsesStarRiverParticles = fx && (Number(fx.preset) === 5 || (typeof SONIC_PRESET_INDEX !== 'undefined' && Number(fx.preset) === SONIC_PRESET_INDEX));

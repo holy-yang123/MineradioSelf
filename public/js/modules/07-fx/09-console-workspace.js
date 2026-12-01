@@ -1077,3 +1077,36 @@ function initFxConsoleSearchAndHistory() {
 
 window.undoFxConsoleHistory = undoFxConsoleHistory;
 window.rollbackFxConsoleHistoryTo = rollbackFxConsoleHistoryTo;
+
+if (typeof window.openWallpaperEngineLibrary !== 'function') {
+  window.openWallpaperEngineLibrary = async function openWallpaperEngineLibraryLazyEntry() {
+    if (typeof window.ensureMineradioFeatureLoaded === 'function') {
+      await window.ensureMineradioFeatureLoaded('wallpaperLibrary');
+    }
+    if (typeof window.openWallpaperEngineLibrary === 'function' && window.openWallpaperEngineLibrary !== openWallpaperEngineLibraryLazyEntry) {
+      return window.openWallpaperEngineLibrary();
+    }
+  };
+}
+if (typeof window.refreshWallpaperEngineLibrary !== 'function') {
+  window.refreshWallpaperEngineLibrary = async function refreshWallpaperEngineLibraryLazyEntry() {
+    if (typeof window.ensureMineradioFeatureLoaded === 'function') {
+      await window.ensureMineradioFeatureLoaded('wallpaperLibrary');
+    }
+    if (typeof window.refreshWallpaperEngineLibrary === 'function' && window.refreshWallpaperEngineLibrary !== refreshWallpaperEngineLibraryLazyEntry) {
+      return window.refreshWallpaperEngineLibrary();
+    }
+  };
+}
+if (typeof window.closeWallpaperEngineLibrary !== 'function') {
+  window.closeWallpaperEngineLibrary = function closeWallpaperEngineLibraryFallback() {
+    var modal = document.getElementById('wallpaper-engine-modal');
+    if (modal && typeof closeModalMotion === 'function') closeModalMotion(modal);
+  };
+}
+if (typeof window.closeWallpaperEngineProjectDetails !== 'function') {
+  window.closeWallpaperEngineProjectDetails = function closeWallpaperEngineProjectDetailsFallback() {
+    var modal = document.getElementById('wallpaper-engine-details-modal');
+    if (modal && typeof closeModalMotion === 'function') closeModalMotion(modal);
+  };
+}

@@ -7,7 +7,7 @@ const root = path.resolve(__dirname, '..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 
 test('loads Cuefield helpers before the Mineradio integration module', () => {
-  const loader = read('public/js/index-loader.js');
+  const loader = read('public/js/module-manifest.js');
   const automix = loader.indexOf('16-cuefield-automix-core.js');
   const timeline = loader.indexOf('17-cuefield-timeline-executor.js');
   const bridge = loader.indexOf('17a-cuefield-bridge-engine.js');

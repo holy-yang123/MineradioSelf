@@ -571,12 +571,46 @@ function armSplashSoundFallback() {
   document.addEventListener('keydown', unlock, true);
 }
 
+function scheduleLazyFeaturePrewarm() {
+  if (typeof window.ensureMineradioFeatureLoaded !== 'function') return;
+  var manifest = window.MINERADIO_MODULE_MANIFEST;
+  var tier1 = (manifest && manifest.prewarmTiers && Array.isArray(manifest.prewarmTiers.tier1))
+    ? manifest.prewarmTiers.tier1.slice()
+    : ['accountFlows', 'wallpaperLibrary'];
+  try {
+    if (localStorage.getItem('mineradio-cuefield-automix') === '1' && tier1.indexOf('cuefield') < 0) {
+      tier1.push('cuefield');
+    }
+  } catch (_) { }
+
+  var run = function () {
+    tier1.forEach(function (groupName, idx) {
+      setTimeout(function () {
+        Promise.resolve(window.ensureMineradioFeatureLoaded(groupName)).catch(function () { });
+      }, idx * 180);
+    });
+  };
+
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(run, { timeout: 2600 });
+  } else {
+    setTimeout(run, 1200);
+  }
+}
+
 function finishSplashReveal(forceLoad, opts) {
   opts = opts || {};
   markAppPerf('home-revealed');
-  if (typeof resumeSavedGestureControl === 'function') {
-    setTimeout(function () { resumeSavedGestureControl(opts.reason || 'splash-reveal'); }, opts.fastSkip ? 120 : 260);
-  }
+  setTimeout(function () {
+    if (typeof resumeSavedGestureControl === 'function') {
+      resumeSavedGestureControl(opts.reason || 'splash-reveal');
+    } else if (typeof fx !== 'undefined' && fx.cam === 'gesture' && typeof window.ensureMineradioFeatureLoaded === 'function') {
+      window.ensureMineradioFeatureLoaded('gestureControl').then(function () {
+        if (typeof resumeSavedGestureControl === 'function') resumeSavedGestureControl(opts.reason || 'splash-reveal');
+      }).catch(function () { });
+    }
+  }, opts.fastSkip ? 120 : 260);
+  scheduleLazyFeaturePrewarm();
   // Never make the renderer's visibility depend on the next animation frame.
   // The desktop HWND may already be in its native handoff at this point.
   releaseStartupFastSkipPreload();

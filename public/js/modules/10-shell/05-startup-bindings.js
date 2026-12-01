@@ -89,7 +89,15 @@ safeRenderQueuePanel('startup-restore');
 updateCustomCoverButton();
 updateCustomLyricControls();
 updateLikeButtons();
-setTimeout(initUpdatePreview, 9000);
+setTimeout(function () {
+  if (typeof window.ensureMineradioFeatureLoaded === 'function') {
+    window.ensureMineradioFeatureLoaded('accountFlows').then(function () {
+      if (typeof initUpdatePreview === 'function') initUpdatePreview();
+    }).catch(function () { });
+  } else if (typeof initUpdatePreview === 'function') {
+    initUpdatePreview();
+  }
+}, 9000);
 window.addEventListener('beforeunload', function () {
   saveLastPlaybackSnapshot(true, 'beforeunload');
 });

@@ -123,7 +123,7 @@ window.addEventListener('mousemove', function (e) {
     if (particlePointerSpin.active) {
       var nowSpin = performance.now();
       var spinDt = Math.max(1 / 120, Math.min(0.08, (nowSpin - particlePointerSpin.lastT) / 1000 || 1 / 60));
-      applyParticleSpinDrag(dx, dy, spinDt);
+      if (typeof applyParticleSpinDrag === 'function') applyParticleSpinDrag(dx, dy, spinDt);
       particlePointerSpin.lastX = e.clientX;
       particlePointerSpin.lastY = e.clientY;
       particlePointerSpin.lastT = nowSpin;

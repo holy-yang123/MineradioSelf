@@ -750,3 +750,14 @@ function cyclePlayMode() {
   showToast('播放模式: ' + playModeLabel(playMode));
 }
 updatePlayModeButton(false);
+
+if (typeof window.toggleCuefieldAutoMix !== 'function') {
+  window.toggleCuefieldAutoMix = async function toggleCuefieldAutoMixLazyEntry() {
+    if (typeof window.ensureMineradioFeatureLoaded === 'function') {
+      await window.ensureMineradioFeatureLoaded('cuefield');
+    }
+    if (typeof window.toggleCuefieldAutoMix === 'function' && window.toggleCuefieldAutoMix !== toggleCuefieldAutoMixLazyEntry) {
+      return window.toggleCuefieldAutoMix();
+    }
+  };
+}

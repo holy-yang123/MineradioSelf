@@ -55,11 +55,11 @@ function closeGsapModal(mask, afterClose) {
 function bindModalBackdropClose() {
   [
     ['track-detail-modal', closeTrackDetailModal],
-    ['login-modal', closeLoginModal],
+    ['login-modal', function () { if (typeof closeLoginModal === 'function') closeLoginModal(); }],
     ['user-modal', closeUserModal],
     ['audio-output-workflow-modal', closeAudioOutputWorkflowPanel],
     ['custom-lyric-modal', closeCustomLyricModal],
-    ['update-modal', closeUpdatePanel]
+    ['update-modal', function () { if (typeof closeUpdatePanel === 'function') closeUpdatePanel(); }]
   ].forEach(function (pair) {
     var mask = document.getElementById(pair[0]);
     var close = pair[1];
@@ -69,6 +69,38 @@ function bindModalBackdropClose() {
       if (e.target === mask) close();
     });
   });
+}
+if (typeof window.showLoginModal !== 'function') {
+  window.showLoginModal = async function showLoginModalLazyEntry(opts) {
+    if (typeof window.ensureMineradioFeatureLoaded === 'function') {
+      await window.ensureMineradioFeatureLoaded('accountFlows');
+    }
+    if (typeof window.showLoginModal === 'function' && window.showLoginModal !== showLoginModalLazyEntry) {
+      return window.showLoginModal(opts);
+    }
+  };
+}
+if (typeof window.closeLoginModal !== 'function') {
+  window.closeLoginModal = function closeLoginModalFallback() {
+    var modal = document.getElementById('login-modal');
+    if (modal && typeof closeModalMotion === 'function') closeModalMotion(modal);
+  };
+}
+if (typeof window.openUpdatePanel !== 'function') {
+  window.openUpdatePanel = async function openUpdatePanelLazyEntry() {
+    if (typeof window.ensureMineradioFeatureLoaded === 'function') {
+      await window.ensureMineradioFeatureLoaded('accountFlows');
+    }
+    if (typeof window.openUpdatePanel === 'function' && window.openUpdatePanel !== openUpdatePanelLazyEntry) {
+      return window.openUpdatePanel();
+    }
+  };
+}
+if (typeof window.closeUpdatePanel !== 'function') {
+  window.closeUpdatePanel = function closeUpdatePanelFallback() {
+    var modal = document.getElementById('update-modal');
+    if (modal && typeof closeModalMotion === 'function') closeModalMotion(modal);
+  };
 }
 function onUserBtnClick() {
   if (topAccountPillClickSuppressed) {

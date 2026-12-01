@@ -55,7 +55,7 @@ test('Electron and renderer wiring exposes built-in playlists in collection, pan
   const appRoot = path.join(__dirname, '..');
   const main = fs.readFileSync(path.join(appRoot, 'desktop', 'main.js'), 'utf8');
   const preload = fs.readFileSync(path.join(appRoot, 'desktop', 'preload.js'), 'utf8');
-  const loader = fs.readFileSync(path.join(appRoot, 'public', 'js', 'index-loader.js'), 'utf8');
+  const loader = fs.readFileSync(path.join(appRoot, 'public', 'js', 'module-manifest.js'), 'utf8');
   const builtInRenderer = fs.readFileSync(path.join(appRoot, 'public', 'js', 'modules', '06-lyrics', '00-built-in-playlists.js'), 'utf8');
   const panel = fs.readFileSync(path.join(appRoot, 'public', 'js', 'modules', '06-lyrics', '02-playlist-detail.js'), 'utf8');
   const loaders = fs.readFileSync(path.join(appRoot, 'public', 'js', 'modules', '06-lyrics', '03-podcast-playlist-loaders.js'), 'utf8');

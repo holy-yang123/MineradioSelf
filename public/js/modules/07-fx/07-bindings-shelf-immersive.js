@@ -744,16 +744,50 @@ async function setCamMode(m) {
   m = m === 'gesture' ? 'gesture' : 'off';
   fx.cam = m;
   if (m === 'off') {
-    stopGestureControl();
-    syncGestureCameraUi();
+    if (typeof stopGestureControl === 'function') stopGestureControl();
+    if (typeof syncGestureCameraUi === 'function') syncGestureCameraUi();
     saveLyricLayout({ user: true, reason: 'cam' });
     return true;
   }
-  syncGestureCameraUi();
+  if (typeof window.ensureMineradioFeatureLoaded === 'function') {
+    await window.ensureMineradioFeatureLoaded('gestureControl');
+  }
+  if (typeof syncGestureCameraUi === 'function') syncGestureCameraUi();
   saveLyricLayout({ user: true, reason: 'cam' });
-  var started = await startGestureControl();
-  syncGestureCameraUi();
+  var started = typeof startGestureControl === 'function' ? await startGestureControl() : false;
+  if (typeof syncGestureCameraUi === 'function') syncGestureCameraUi();
   return started === true;
+}
+
+if (typeof window.toggleGesturePlayerActions !== 'function') {
+  window.toggleGesturePlayerActions = async function toggleGesturePlayerActionsLazyEntry() {
+    if (typeof window.ensureMineradioFeatureLoaded === 'function') {
+      await window.ensureMineradioFeatureLoaded('gestureControl');
+    }
+    if (typeof window.toggleGesturePlayerActions === 'function' && window.toggleGesturePlayerActions !== toggleGesturePlayerActionsLazyEntry) {
+      return window.toggleGesturePlayerActions();
+    }
+  };
+}
+if (typeof window.toggleGestureHandOverlay !== 'function') {
+  window.toggleGestureHandOverlay = async function toggleGestureHandOverlayLazyEntry() {
+    if (typeof window.ensureMineradioFeatureLoaded === 'function') {
+      await window.ensureMineradioFeatureLoaded('gestureControl');
+    }
+    if (typeof window.toggleGestureHandOverlay === 'function' && window.toggleGestureHandOverlay !== toggleGestureHandOverlayLazyEntry) {
+      return window.toggleGestureHandOverlay();
+    }
+  };
+}
+if (typeof window.setGestureSensitivity !== 'function') {
+  window.setGestureSensitivity = async function setGestureSensitivityLazyEntry(mode) {
+    if (typeof window.ensureMineradioFeatureLoaded === 'function') {
+      await window.ensureMineradioFeatureLoaded('gestureControl');
+    }
+    if (typeof window.setGestureSensitivity === 'function' && window.setGestureSensitivity !== setGestureSensitivityLazyEntry) {
+      return window.setGestureSensitivity(mode);
+    }
+  };
 }
 
 // ============================================================

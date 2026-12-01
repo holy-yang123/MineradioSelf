@@ -61,6 +61,7 @@ const path = require('path');
 const crypto = require('crypto');
 const tls = require('tls');
 const { fileURLToPath } = require('url');
+const MODULE_MANIFEST = require('./public/js/module-manifest');
 const { analyzePodcastDjStream, analyzePodcastDjIntro } = require('./dj-analyzer');
 const { TrackDecryptor } = require('./qishui-audio-decryptor/track-decryptor');
 const {
@@ -429,6 +430,65 @@ function clearAllRuntimeLoginCredentials(reason) {
     qishui: !qishui || qishui.ok !== false,
   };
 }
+
+function createCoreBundleHandler(options = {}) {
+  const publicDir = options.publicDir || path.join(__dirname, 'public');
+  const coreModules = Array.isArray(options.coreModules) ? options.coreModules : MODULE_MANIFEST.coreModules;
+  const cached = { etag: '', body: null };
+
+  return function handleCoreBundleRequest(req, res) {
+    try {
+      const fingerprintParts = [];
+      const absPaths = [];
+      for (let i = 0; i < coreModules.length; i++) {
+        const relPath = coreModules[i];
+        const absPath = path.join(publicDir, relPath);
+        const stat = fs.statSync(absPath);
+        fingerprintParts.push(relPath + ':' + stat.mtimeMs + ':' + stat.size);
+        absPaths.push(absPath);
+      }
+
+      const hash = crypto.createHash('sha1').update(fingerprintParts.join('|')).digest('hex');
+      const etag = '"' + hash + '"';
+      if (!cached.body || cached.etag !== etag) {
+        const chunks = [];
+        for (let i = 0; i < absPaths.length; i++) {
+          chunks.push(fs.readFileSync(absPaths[i]));
+        }
+        cached.body = Buffer.concat(chunks);
+        cached.etag = etag;
+      }
+
+      const ifNoneMatch = String((req && req.headers && req.headers['if-none-match']) || '');
+      const matched = ifNoneMatch
+        .split(',')
+        .map((item) => item.trim().replace(/^W\//, ''))
+        .includes(etag);
+
+      if (matched) {
+        res.writeHead(304, {
+          'ETag': etag,
+          'Cache-Control': 'public, max-age=3600, must-revalidate',
+        });
+        res.end();
+        return;
+      }
+
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600, must-revalidate',
+        'ETag': etag,
+        'Content-Length': cached.body.length,
+      });
+      res.end(cached.body);
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end('Core bundle build failed: ' + (err && err.message ? err.message : 'UNKNOWN'));
+    }
+  };
+}
+
+const coreBundleHandler = createCoreBundleHandler();
 
 // ---------- 工具 ----------
 function serveStatic(res, filePath) {
@@ -6853,6 +6913,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   // ---------- 静态资源 ----------
+  if (pn === '/js/mineradio-core.bundle.js') {
+    coreBundleHandler(req, res);
+    return;
+  }
+
   if (pn === '/favicon.ico') {
     serveStatic(res, path.join(__dirname, 'build', 'icon.ico'));
     return;
@@ -6871,5 +6936,6 @@ server.listen(PORT, HOST, () => {
 });
 
 server.clearAllLoginCredentials = clearAllRuntimeLoginCredentials;
+server.createCoreBundleHandler = createCoreBundleHandler;
 
 module.exports = server;
