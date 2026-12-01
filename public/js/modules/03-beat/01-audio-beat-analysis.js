@@ -18,13 +18,19 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
     var TmpCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
     if (!TmpCtx) { hideBeatChip(); return null; }
     var DecodeCtx = window.AudioContext || window.webkitAudioContext;
-    var dc = new DecodeCtx();
+    var dc;
+    try {
+      dc = new DecodeCtx({ sampleRate: 22050 });
+    } catch (_decodeCtxErr) {
+      dc = new DecodeCtx();
+    }
     var buffer = await new Promise(function (resolve, reject) {
       dc.decodeAudioData(ab.slice(0), resolve, reject);
     }).catch(function (e) { console.warn('decode failed:', e); return null; });
     dc.close && dc.close();
+    ab = null;
     if (!buffer) { hideBeatChip(); return null; }
-    if (token !== beatMapToken) { hideBeatChip(); return null; }
+    if (token !== beatMapToken) { buffer = null; hideBeatChip(); return null; }
 
     var musicTempoBeats = [];
     var musicTempoGridStep = 0;
@@ -32,6 +38,7 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
 
     // 用 OfflineAudioContext 分离低频重鼓 / 中频鼓身 / 高频敲击感.
     var sr = buffer.sampleRate;
+    var bufferDuration = buffer.duration;
     async function renderBand(hpFreq, lpFreq) {
       var off = new TmpCtx(1, buffer.length, sr);
       var src = off.createBufferSource(); src.buffer = buffer;
@@ -67,6 +74,7 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
     bands.push(await renderBand(420, 2600));
     if (token !== beatMapToken || !bands[2]) { hideBeatChip(); return null; }
     bands.push(await renderBand(1800, 9000));
+    ab = null; buffer = null;
     if (token !== beatMapToken) { hideBeatChip(); return null; }
     var lowPcm = bands[0];
     var bodyPcm = bands[1];
@@ -180,7 +188,7 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
       var stride = times.length > 720 ? 2 : 1;
       for (var si = 0; si < times.length; si += stride) {
         var t = times[si] + offset;
-        if (!isFinite(t) || t < 1.0 || t > buffer.duration - 0.40) continue;
+        if (!isFinite(t) || t < 1.0 || t > bufferDuration - 0.40) continue;
         var slot = si % 4;
         var slotWeight = slot === 0 ? 1.22 : (slot === 2 ? 1.06 : 0.88);
         var point = bestSoftGrooveFrameNear(t, localRadius);
@@ -511,7 +519,7 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
         while (anchor - gridStep > 0.20) anchor -= gridStep;
         var gridBeats = [];
         var windowSec = Math.min(0.18, gridStep * 0.30);
-        for (var gt = anchor; gt < buffer.duration - 0.05; gt += gridStep) {
+        for (var gt = anchor; gt < bufferDuration - 0.05; gt += gridStep) {
           var best = null;
           var bestDist = windowSec;
           for (var ci = 0; ci < beats.length; ci++) {
@@ -561,23 +569,23 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
     var musicTempoResult = await musicTempoTask;
     if (token !== beatMapToken) { hideBeatChip(); return null; }
     if (musicTempoResult && musicTempoResult.beats && musicTempoResult.beats.length) {
-      musicTempoBeats = normalizeMusicTempoBeats(musicTempoResult.beats || [], buffer.duration);
+      musicTempoBeats = normalizeMusicTempoBeats(musicTempoResult.beats || [], bufferDuration);
       musicTempoGridStep = medianGap(musicTempoBeats, 0.36, 1.00);
       console.log('music-tempo worker:', musicTempoResult.tempo, 'bpm, beats:', musicTempoBeats.length, 'step:', musicTempoGridStep);
     }
 
     if (musicTempoBeats.length >= 4) {
-      var musicTempoPhaseOffset = estimateTempoPhaseOffset(musicTempoBeats, beats, musicTempoGridStep || gridStep, buffer.duration);
+      var musicTempoPhaseOffset = estimateTempoPhaseOffset(musicTempoBeats, beats, musicTempoGridStep || gridStep, bufferDuration);
       if (musicTempoPhaseOffset) {
         musicTempoBeats = musicTempoBeats.map(function (t) { return t + musicTempoPhaseOffset; })
-          .filter(function (t) { return isFinite(t) && t >= 0.05 && t < buffer.duration - 0.05; });
+          .filter(function (t) { return isFinite(t) && t >= 0.05 && t < bufferDuration - 0.05; });
         console.log('music-tempo phase correction:', musicTempoPhaseOffset.toFixed(3), 's');
       }
       if (analysisProfile.phaseScan) {
         var softGroovePhaseOffset = estimateSoftGrooveTempoOffset(musicTempoBeats, musicTempoGridStep || gridStep);
         if (softGroovePhaseOffset) {
           musicTempoBeats = musicTempoBeats.map(function (t) { return t + softGroovePhaseOffset; })
-            .filter(function (t) { return isFinite(t) && t >= 0.05 && t < buffer.duration - 0.05; });
+            .filter(function (t) { return isFinite(t) && t >= 0.05 && t < bufferDuration - 0.05; });
           console.log('soft-groove phase correction:', softGroovePhaseOffset.toFixed(3), 's');
         }
       }
@@ -716,7 +724,7 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
       }
       if (tempoCameraBeats.length >= 4) {
         if (analysisProfile.sparseCamera) {
-          tempoCameraBeats = thinSoftGrooveCameraBeats(tempoCameraBeats, musicTempoGridStep || gridStep, buffer.duration);
+          tempoCameraBeats = thinSoftGrooveCameraBeats(tempoCameraBeats, musicTempoGridStep || gridStep, bufferDuration);
         }
         cameraBeats = tempoCameraBeats;
         gridStep = musicTempoGridStep || gridStep;
@@ -749,12 +757,14 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
     if (token !== beatMapToken) { hideBeatChip(); return null; }
     if (options.prefetch) hideBeatChip();
     else showBeatChip('节奏缓冲中…');
-    return { kicks: kicks, beats: beats, pulseBeats: pulseBeats, cameraBeats: cameraBeats, gridStep: gridStep, tempoSource: musicTempoBeats.length >= 4 ? 'music-tempo' : 'local', analysisProfile: analysisProfile.id || 'default', duration: buffer.duration, visualBeatCount: visualBeatCount, analyzedAt: Date.now() };
+    return { kicks: kicks, beats: beats, pulseBeats: pulseBeats, cameraBeats: cameraBeats, gridStep: gridStep, tempoSource: musicTempoBeats.length >= 4 ? 'music-tempo' : 'local', analysisProfile: analysisProfile.id || 'default', duration: bufferDuration, visualBeatCount: visualBeatCount, analyzedAt: Date.now() };
   } catch (e) {
     console.warn('beat analysis failed:', e);
     hideBeatChip();
     return null;
   } finally {
+    ab = null;
+    buffer = null;
     beatMapBusy = false;
   }
 }

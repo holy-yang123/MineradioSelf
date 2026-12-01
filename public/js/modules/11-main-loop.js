@@ -355,7 +355,13 @@ function animate() {
   var audioPerfStart = performance.now();
   beatOnsetFlag = false;
   var audioStepDt = consumeFrameGate(mainFrameGates.audio, now, dt, targetMainAudioFps(now), false, 'audio-analysis');
-  var sonicAudioFrame = fx && fx.sonicAudioMonitorEnabled !== false && typeof getSonicAudioMonitorSnapshot === 'function'
+  var sonicMonitorRequired = typeof isSonicMonitorRequired === 'function'
+    ? isSonicMonitorRequired(fx)
+    : !!(typeof SONIC_PRESET_INDEX !== 'undefined' && fx && Number(fx.preset) === SONIC_PRESET_INDEX);
+  if (typeof resetSonicMonitorTransientIfNeeded === 'function') {
+    resetSonicMonitorTransientIfNeeded(fx);
+  }
+  var sonicAudioFrame = sonicMonitorRequired && fx && fx.sonicAudioMonitorEnabled !== false && typeof getSonicAudioMonitorSnapshot === 'function'
     ? getSonicAudioMonitorSnapshot().frame
     : null;
   if (audioStepDt > 0) {
@@ -464,7 +470,7 @@ function animate() {
     // scheduledBeatPulse 衰减并合并到 beatPulse
     if (scheduledBeatPulse > beatPulse) beatPulse = scheduledBeatPulse;
     scheduledBeatPulse *= Math.pow(0.32, audioStepDt);
-    if (typeof stepSonicAudioMonitor === 'function') {
+    if (sonicMonitorRequired && typeof stepSonicAudioMonitor === 'function') {
       var sonicMonitorFrame = stepSonicAudioMonitor(frequencyData, audioStepDt, {
         fx: fx,
         playing: true,
@@ -487,7 +493,7 @@ function animate() {
     smoothTreb = env(smoothTreb, Math.min(0.56, rt * 0.54), 0.18, 0.055);
     smoothEnergy = env(smoothEnergy, Math.min(0.72, re), 0.16, 0.055);
     var cinemaProfileSample = { energy: re, low: rb, vocal: voc, melody: rm, lowOnset: bassOnset, energyOnset: energyOnset };
-    if (sonicAudioFrame && sonicAudioFrame.sonicDetailed) {
+    if (sonicMonitorRequired && sonicAudioFrame && sonicAudioFrame.sonicDetailed) {
       var sonicLowDrive = clamp01((Number(sonicAudioFrame.subBass) || 0) * 0.58
         + (Number(sonicAudioFrame.bass) || 0) * 0.78
         + (Number(sonicAudioFrame.lowMid) || 0) * 0.26
@@ -520,7 +526,9 @@ function animate() {
     lyricSunEnergy += (lyricSunTarget - lyricSunEnergy) * (lyricSunTarget > lyricSunEnergy ? 0.075 : 0.030);
   } else {
     var audioIdleDecay = Math.max(1, audioStepDt * 60);
-    if (typeof stepSonicAudioMonitor === 'function') stepSonicAudioMonitor(null, audioStepDt, { fx: fx, playing: false });
+    if (sonicMonitorRequired && typeof stepSonicAudioMonitor === 'function') {
+      stepSonicAudioMonitor(null, audioStepDt, { fx: fx, playing: false });
+    }
     smoothBass *= Math.pow(0.91, audioIdleDecay); smoothMid *= Math.pow(0.91, audioIdleDecay); smoothTreb *= Math.pow(0.91, audioIdleDecay); smoothEnergy *= Math.pow(0.91, audioIdleDecay); beatPulse *= Math.pow(0.82, audioIdleDecay);
     liveCamAvg *= Math.pow(0.94, audioIdleDecay);
     liveCamPeak = Math.max(0.28, liveCamPeak * Math.pow(0.98, audioIdleDecay));

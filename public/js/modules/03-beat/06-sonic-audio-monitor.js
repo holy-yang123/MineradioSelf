@@ -32,7 +32,11 @@ var sonicAudioMonitorState = {
     sensitivity: 0.85
   },
   meta: null,
-  frame: null,
+  frame: { sonicDetailed: false },
+  wasRequired: false,
+  _bands: {},
+  _beatOut: {},
+  _triggerOut: {},
   panelOpen: false,
   raf: 0,
   lastDrawAt: 0,
@@ -189,7 +193,7 @@ function sonicAudioFollowValue(previous, next, attackRate, releaseRate, dt) {
 }
 
 function sonicAudioComputeHzBands(data, meta) {
-  var values = {};
+  var values = sonicAudioMonitorState._bands || (sonicAudioMonitorState._bands = {});
   var energySum = 0;
   for (var b = 0; b < SONIC_AUDIO_BAND_EDGES.length; b++) {
     var band = SONIC_AUDIO_BAND_EDGES[b];
@@ -297,6 +301,7 @@ function sonicAudioBeatParams(sensitivity) {
 function createSonicBeatState() {
   return {
     activeWindowIndex: 1,
+    windowLevels: new Array(SONIC_AUDIO_BEAT_WINDOWS.length).fill(0),
     windowScores: new Array(SONIC_AUDIO_BEAT_WINDOWS.length).fill(0),
     previousWindowLevels: new Array(SONIC_AUDIO_BEAT_WINDOWS.length).fill(0),
     fluxHistory: new Array(90).fill(0),
@@ -329,33 +334,34 @@ function sonicAudioStepKickEnvelope(rawKickLevel, onset, dt) {
   var targetEnvelope = Math.max(breathTarget, onsetTarget);
   var envelopeRate = targetEnvelope > k.kickEnvelope ? 42 : 11.5;
   var kickEnvelope = Math.max(breathTarget, k.kickEnvelope + (targetEnvelope - k.kickEnvelope) * sonicAudioBlendForRate(envelopeRate, dt));
-  sonicAudioMonitorState.kick = {
-    noiseFloor: noiseFloor,
-    kickLevel: kickLevel,
-    kickOnset: onset ? 1 : 0,
-    kickEnvelope: sonicAudioClamp01(kickEnvelope)
-  };
-  return sonicAudioMonitorState.kick;
+  k.noiseFloor = noiseFloor;
+  k.kickLevel = kickLevel;
+  k.kickOnset = onset ? 1 : 0;
+  k.kickEnvelope = sonicAudioClamp01(kickEnvelope);
+  return k;
 }
 
 function sonicAudioStepBeatDetector(data, dt, settings, meta, bands) {
   if (!sonicAudioMonitorState.beat) sonicAudioMonitorState.beat = createSonicBeatState();
   var s = sonicAudioMonitorState.beat;
   var params = sonicAudioBeatParams(settings.sensitivity);
-  var windowLevels = SONIC_AUDIO_BEAT_WINDOWS.map(function (win) {
-    return sonicAudioHzRangeAverage(data, meta, win.startHz, win.endHz, true);
-  });
-  var nextScores = s.windowScores.map(function (score, index) {
-    var fluxValue = Math.max(0, windowLevels[index] - (s.previousWindowLevels[index] || 0));
-    var win = SONIC_AUDIO_BEAT_WINDOWS[index];
-    var dominanceBoost = sonicAudioClamp((bands && bands.lowDominance) || 0, 0.65, 2.25) / 2.25;
-    return score * 0.945 + fluxValue * (win.bias || 1) * (0.70 + dominanceBoost * 0.70);
-  });
+  var winCount = SONIC_AUDIO_BEAT_WINDOWS.length;
+  var windowLevels = s.windowLevels || (s.windowLevels = new Array(winCount).fill(0));
+  var dominanceBoost = sonicAudioClamp((bands && bands.lowDominance) || 0, 0.65, 2.25) / 2.25;
+  var dominanceFactor = 0.70 + dominanceBoost * 0.70;
+  var i;
+  for (i = 0; i < winCount; i++) {
+    var win = SONIC_AUDIO_BEAT_WINDOWS[i];
+    var level = sonicAudioHzRangeAverage(data, meta, win.startHz, win.endHz, true);
+    windowLevels[i] = level;
+    var fluxValue = Math.max(0, level - (s.previousWindowLevels[i] || 0));
+    s.windowScores[i] = (s.windowScores[i] || 0) * 0.945 + fluxValue * (win.bias || 1) * dominanceFactor;
+  }
   var activeWindowIndex = settings.autoTrack && sonicAudioMonitorState.autoTrack.windowIndex != null
     ? sonicAudioMonitorState.autoTrack.windowIndex
     : (s.activeWindowIndex || 0);
-  for (var i = 0; i < nextScores.length; i++) {
-    if (nextScores[i] > nextScores[activeWindowIndex] * 1.10) activeWindowIndex = i;
+  for (i = 0; i < winCount; i++) {
+    if (s.windowScores[i] > s.windowScores[activeWindowIndex] * 1.10) activeWindowIndex = i;
   }
   var rawFlux = Math.max(0, windowLevels[activeWindowIndex] - (s.previousWindowLevels[activeWindowIndex] || 0));
   var smoothedFlux = s.smoothedFlux + (rawFlux - s.smoothedFlux) * 0.46;
@@ -370,35 +376,31 @@ function sonicAudioStepBeatDetector(data, dt, settings, meta, bands) {
   var peakConfirm = s.previousSmoothedFlux > threshold && s.previousSmoothedFlux >= smoothedFlux && s.previousSmoothedFlux >= params.minTriggerFlux * 0.86;
   var onset = cooldownRemaining <= 0 && drumGate && (instantRise || peakConfirm);
   var displayedFlux = instantRise ? rawFlux : (onset ? Math.max(s.previousSmoothedFlux, smoothedFlux) : smoothedFlux);
-  var nextHistory = s.fluxHistory.slice();
-  nextHistory[s.fluxHistoryIndex] = smoothedFlux;
-  var nextHistoryIndex = (s.fluxHistoryIndex + 1) % nextHistory.length;
+  s.fluxHistory[s.fluxHistoryIndex] = smoothedFlux;
+  s.fluxHistoryIndex = (s.fluxHistoryIndex + 1) % s.fluxHistory.length;
   var kickLevel = Math.max(windowLevels[activeWindowIndex], (bands && bands.lowDrive) || 0);
   var kick = sonicAudioStepKickEnvelope(kickLevel, onset, dt || 1 / 60);
   s.activeWindowIndex = activeWindowIndex;
-  s.windowScores = nextScores;
-  s.previousWindowLevels = windowLevels;
-  s.fluxHistory = nextHistory;
-  s.fluxHistoryIndex = nextHistoryIndex;
+  for (i = 0; i < winCount; i++) s.previousWindowLevels[i] = windowLevels[i];
   s.smoothedFlux = smoothedFlux;
   s.previousSmoothedFlux = smoothedFlux;
   s.cooldownRemaining = onset ? 0.12 : cooldownRemaining;
   if (onset) sonicAudioMonitorState.lastOnsetAt = performance.now();
   var activeWindow = SONIC_AUDIO_BEAT_WINDOWS[activeWindowIndex];
-  return {
-    kickLevel: kick.kickLevel,
-    kickFlux: displayedFlux,
-    kickThreshold: threshold,
-    kickOnset: onset ? 1 : 0,
-    kickEnvelope: kick.kickEnvelope,
-    kickConfidence: sonicAudioClamp(displayedFlux / Math.max(0.001, threshold * 1.85), 0, 1),
-    kickLowDominance: sonicAudioClamp(lowDominance / 1.8, 0, 1),
-    kickWindowName: activeWindow.name,
-    kickWindowStart: sonicAudioHzToBase(meta, activeWindow.startHz),
-    kickWindowEnd: sonicAudioHzToBase(meta, activeWindow.endHz),
-    kickHzStart: activeWindow.startHz,
-    kickHzEnd: activeWindow.endHz
-  };
+  var beatOut = sonicAudioMonitorState._beatOut || (sonicAudioMonitorState._beatOut = {});
+  beatOut.kickLevel = kick.kickLevel;
+  beatOut.kickFlux = displayedFlux;
+  beatOut.kickThreshold = threshold;
+  beatOut.kickOnset = onset ? 1 : 0;
+  beatOut.kickEnvelope = kick.kickEnvelope;
+  beatOut.kickConfidence = sonicAudioClamp(displayedFlux / Math.max(0.001, threshold * 1.85), 0, 1);
+  beatOut.kickLowDominance = sonicAudioClamp(lowDominance / 1.8, 0, 1);
+  beatOut.kickWindowName = activeWindow.name;
+  beatOut.kickWindowStart = sonicAudioHzToBase(meta, activeWindow.startHz);
+  beatOut.kickWindowEnd = sonicAudioHzToBase(meta, activeWindow.endHz);
+  beatOut.kickHzStart = activeWindow.startHz;
+  beatOut.kickHzEnd = activeWindow.endHz;
+  return beatOut;
 }
 
 function sonicAudioTrackAutoPulse(data, now, meta, bands) {
@@ -508,16 +510,16 @@ function sonicAudioEvaluateSelectedTrigger(data, settings, dt, meta, beatData) {
     trigger.lastThreshold = threshold;
   }
   trigger.pulse = Math.max(trigger.pulse * Math.pow(0.10, Math.max(0.001, dt || 1 / 60)), triggered ? strength : 0);
-  return {
-    triggerBandStart: start,
-    triggerBandEnd: end,
-    triggerHzStart: hzStart,
-    triggerHzEnd: hzEnd,
-    triggerEnergy: trigger.lastEnergy,
-    triggerThreshold: trigger.lastThreshold,
-    triggerPulse: trigger.pulse,
-    triggerOnset: triggered ? 1 : 0
-  };
+  var triggerOut = sonicAudioMonitorState._triggerOut || (sonicAudioMonitorState._triggerOut = {});
+  triggerOut.triggerBandStart = start;
+  triggerOut.triggerBandEnd = end;
+  triggerOut.triggerHzStart = hzStart;
+  triggerOut.triggerHzEnd = hzEnd;
+  triggerOut.triggerEnergy = trigger.lastEnergy;
+  triggerOut.triggerThreshold = trigger.lastThreshold;
+  triggerOut.triggerPulse = trigger.pulse;
+  triggerOut.triggerOnset = triggered ? 1 : 0;
+  return triggerOut;
 }
 
 function sonicAudioCopyRawAndPrevious(data) {
@@ -530,26 +532,71 @@ function sonicAudioCommitPrevious(data) {
   for (var i = 0; i < data.length; i++) sonicAudioMonitorState.prev[i] = (data[i] || 0) / 255;
 }
 
+var SONIC_AUDIO_DECAY_KEYS = [
+  'subBass', 'bass', 'lowMid', 'mid', 'highMid', 'presence', 'brilliance', 'air',
+  'body', 'vocal', 'snap', 'lowDrive', 'treble', 'energy', 'kickEnvelope', 'kickLevel',
+  'kickFlux', 'kickOnset', 'kickConfidence', 'kickLowDominance', 'triggerEnergy', 'triggerPulse', 'beat'
+];
+
 function sonicAudioDecayFrame(dt) {
   var frame = sonicAudioMonitorState.frame;
   var decay = Math.pow(0.08, Math.max(0.001, dt || 1 / 60));
-  if (!frame) return null;
-  [
-    'subBass', 'bass', 'lowMid', 'mid', 'highMid', 'presence', 'brilliance', 'air',
-    'body', 'vocal', 'snap', 'lowDrive', 'treble', 'energy', 'kickEnvelope', 'kickLevel',
-    'kickFlux', 'kickOnset', 'kickConfidence', 'kickLowDominance', 'triggerEnergy', 'triggerPulse', 'beat'
-  ].forEach(function (key) {
+  if (!frame || !frame.sonicDetailed) return null;
+  for (var i = 0; i < SONIC_AUDIO_DECAY_KEYS.length; i++) {
+    var key = SONIC_AUDIO_DECAY_KEYS[i];
     frame[key] = sonicAudioClamp01((Number(frame[key]) || 0) * decay);
-  });
+  }
   sonicAudioMonitorState.trigger.pulse = frame.triggerPulse || 0;
   return frame;
 }
 
+function isSonicMonitorRequired(fxState) {
+  var sonicPreset = typeof SONIC_PRESET_INDEX !== 'undefined' ? SONIC_PRESET_INDEX : 7;
+  var activePreset = !!(fxState && fxState.preset != null && Number(fxState.preset) === sonicPreset);
+  var panelOpen = !!(sonicAudioMonitorState && sonicAudioMonitorState.panelOpen === true);
+  return activePreset || panelOpen;
+}
+
+function resetSonicMonitorTransientIfNeeded(fxStateOrForce) {
+  var forceReset = fxStateOrForce === true;
+  var fxState = forceReset
+    ? (typeof fx !== 'undefined' ? fx : null)
+    : (fxStateOrForce !== undefined ? fxStateOrForce : (typeof fx !== 'undefined' ? fx : null));
+  var required = isSonicMonitorRequired(fxState);
+  if (!forceReset && !required) {
+    sonicAudioMonitorState.wasRequired = false;
+    if (sonicAudioMonitorState.frame) sonicAudioMonitorState.frame.sonicDetailed = false;
+    return false;
+  }
+  if (!forceReset && sonicAudioMonitorState.wasRequired) {
+    return false;
+  }
+  sonicAudioResetTransientState(sonicAudioMonitorState.meta);
+  if (sonicAudioMonitorState.prev && sonicAudioMonitorState.prev.fill) sonicAudioMonitorState.prev.fill(0);
+  if (sonicAudioMonitorState.raw && sonicAudioMonitorState.raw.fill) sonicAudioMonitorState.raw.fill(0);
+  sonicAudioMonitorState.smooth = {};
+  sonicAudioMonitorState.lastAudioTime = 0;
+  sonicAudioMonitorState.lastOnsetAt = 0;
+  if (sonicAudioMonitorState.frame) {
+    sonicAudioMonitorState.frame.sonicDetailed = false;
+    for (var i = 0; i < SONIC_AUDIO_DECAY_KEYS.length; i++) {
+      sonicAudioMonitorState.frame[SONIC_AUDIO_DECAY_KEYS[i]] = 0;
+    }
+  }
+  sonicAudioMonitorState.wasRequired = required;
+  return true;
+}
+
 function stepSonicAudioMonitor(rawData, dt, opts) {
   opts = opts || {};
-  var settings = normalizeSonicAudioSettings(opts.fx || (typeof fx !== 'undefined' ? fx : null));
+  var fxState = opts.fx || (typeof fx !== 'undefined' ? fx : null);
+  var settings = normalizeSonicAudioSettings(fxState);
   var playing = opts.playing !== false && rawData && rawData.length && settings.enabled;
   if (!playing) return sonicAudioDecayFrame(dt);
+  if (isSonicMonitorRequired(fxState)) {
+    if (!sonicAudioMonitorState.wasRequired) resetSonicMonitorTransientIfNeeded(fxState);
+    sonicAudioMonitorState.wasRequired = true;
+  }
   var data = rawData;
   var meta = sonicAudioResolveAnalysisMeta(data, opts);
   sonicAudioMonitorState.meta = meta;
@@ -571,16 +618,17 @@ function stepSonicAudioMonitor(rawData, dt, opts) {
   var midSum = values.mid * 0.58 + values.highMid + values.presence * 0.26;
   var highSum = values.presence * 0.74 + values.brilliance + values.air;
   var totalTone = Math.max(0.001, lowSum + midSum + highSum);
-  var legacyBass = values.lowDrive;
   var legacyMid = sonicAudioClamp01(values.mid * 0.58 + values.highMid * 0.42);
   var legacyTreble = sonicAudioClamp01(values.presence * 0.42 + values.brilliance * 0.38 + values.air * 0.20);
   var energy = values.energy;
   var warmth = lowSum / totalTone;
   var brightness = highSum / totalTone;
   var smooth = sonicAudioMonitorState.smooth;
-  Object.keys(values).forEach(function (key) {
-    smooth[key] = sonicAudioFollowValue(smooth[key], values[key], 34, 10, dt || 1 / 60);
-  });
+  for (var vk in values) {
+    if (Object.prototype.hasOwnProperty.call(values, vk)) {
+      smooth[vk] = sonicAudioFollowValue(smooth[vk], values[vk], 34, 10, dt || 1 / 60);
+    }
+  }
   smooth.bass = (smooth.bass || 0);
   smooth.treble = sonicAudioFollowValue(smooth.treble, legacyTreble, 30, 9, dt || 1 / 60);
   smooth.energy = sonicAudioFollowValue(smooth.energy, energy, 28, 8, dt || 1 / 60);
@@ -588,22 +636,33 @@ function stepSonicAudioMonitor(rawData, dt, opts) {
   var triggerData = sonicAudioEvaluateSelectedTrigger(data, settings, dt || 1 / 60, meta, beatData);
   sonicAudioCommitPrevious(data);
   var kickEnvelope = sonicAudioClamp01(Math.max(beatData.kickEnvelope, triggerData.triggerPulse, Number(opts.beat) || 0));
-  var frame = Object.assign({
-    sonicDetailed: true,
-    sonicHzDetailed: true,
-    bass: smooth.bass || values.bass,
-    mid: smooth.mid || values.mid,
-    treble: smooth.treble || legacyTreble,
-    energy: smooth.energy || energy,
-    beat: kickEnvelope,
-    warmth: warmth,
-    brightness: brightness,
-    sharpness: sonicAudioClamp01(brightness * 0.42 + values.snap * 0.14 + beatData.kickOnset * 0.28),
-    smoothness: sonicAudioClamp01(1 - legacyTreble * 0.32 + legacyMid * 0.12),
-    density: sonicAudioClamp01(0.40 + legacyTreble * 0.24 + values.vocal * 0.12 + kickEnvelope * 0.16)
-  }, smooth, beatData, triggerData);
+  var frame = sonicAudioMonitorState.frame;
+  if (!frame || typeof frame !== 'object') {
+    frame = {};
+    sonicAudioMonitorState.frame = frame;
+  }
+  frame.sonicDetailed = true;
+  frame.sonicHzDetailed = true;
+  frame.bass = smooth.bass || values.bass;
+  frame.mid = smooth.mid || values.mid;
+  frame.treble = smooth.treble || legacyTreble;
+  frame.energy = smooth.energy || energy;
+  frame.beat = kickEnvelope;
+  frame.warmth = warmth;
+  frame.brightness = brightness;
+  frame.sharpness = sonicAudioClamp01(brightness * 0.42 + values.snap * 0.14 + beatData.kickOnset * 0.28);
+  frame.smoothness = sonicAudioClamp01(1 - legacyTreble * 0.32 + legacyMid * 0.12);
+  frame.density = sonicAudioClamp01(0.40 + legacyTreble * 0.24 + values.vocal * 0.12 + kickEnvelope * 0.16);
+  for (var sk in smooth) {
+    if (Object.prototype.hasOwnProperty.call(smooth, sk)) frame[sk] = smooth[sk];
+  }
+  for (var bk in beatData) {
+    if (Object.prototype.hasOwnProperty.call(beatData, bk)) frame[bk] = beatData[bk];
+  }
+  for (var tk in triggerData) {
+    if (Object.prototype.hasOwnProperty.call(triggerData, tk)) frame[tk] = triggerData[tk];
+  }
   frame.kickEnvelope = kickEnvelope;
-  sonicAudioMonitorState.frame = frame;
   return frame;
 }
 
@@ -728,6 +787,8 @@ function bindSonicAudioMonitorControls() {
 }
 
 if (typeof window !== 'undefined') {
+  window.isSonicMonitorRequired = isSonicMonitorRequired;
+  window.resetSonicMonitorTransientIfNeeded = resetSonicMonitorTransientIfNeeded;
   window.stepSonicAudioMonitor = stepSonicAudioMonitor;
   window.getSonicAudioMonitorSnapshot = getSonicAudioMonitorSnapshot;
   window.toggleSonicAudioMonitorPanel = toggleSonicAudioMonitorPanel;
