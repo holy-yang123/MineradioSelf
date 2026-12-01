@@ -6,6 +6,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 const systemMemory = require('./system-memory');
+const { ensureWinNativeHelper, formatMousePollerBoundsCommand } = require('./win-native-helper');
 const {
   WallpaperEngineLibrary,
   registerWallpaperEngineScheme,
@@ -40,6 +41,8 @@ let desktopLyricsPointerCapture = false;
 let desktopLyricsMouseIgnored = null;
 let desktopLyricsMousePoller = null;
 let desktopLyricsMousePollerBuffer = '';
+let desktopLyricsMousePollerMode = '';
+let desktopLyricsMousePollerGen = 0;
 let desktopLyricsHotBounds = null;
 let desktopLyricsLastMiddleAt = 0;
 let htmlFullscreenActive = false;
@@ -3580,6 +3583,7 @@ function setDesktopLyricsBounds(bounds) {
   }
   desktopLyricsProgrammaticMove = true;
   desktopLyricsWindow.setBounds(nextBounds, false);
+  syncDesktopLyricsMousePollerBounds();
   setTimeout(() => {
     desktopLyricsProgrammaticMove = false;
   }, 120);
@@ -3588,6 +3592,7 @@ function setDesktopLyricsBounds(bounds) {
 function rememberDesktopLyricsBounds() {
   if (!desktopLyricsWindow || desktopLyricsWindow.isDestroyed() || desktopLyricsProgrammaticMove) return;
   desktopLyricsUserBounds = desktopLyricsWindow.getBounds();
+  syncDesktopLyricsMousePollerBounds();
 }
 
 function applyDesktopLyricsMouseBehavior() {
@@ -3635,7 +3640,28 @@ function handleDesktopLyricsGlobalMiddleClick() {
   broadcastDesktopLyricsLockState();
 }
 
-function startDesktopLyricsMousePoller() {
+function syncDesktopLyricsMousePollerBounds() {
+  if (!desktopLyricsMousePoller || desktopLyricsMousePollerMode !== 'native') return;
+  const stdin = desktopLyricsMousePoller.stdin;
+  if (!stdin || stdin.destroyed || stdin.writableEnded) return;
+  try {
+    stdin.write(formatMousePollerBoundsCommand(desktopLyricsHotBoundsOnScreen()));
+  } catch (e) {}
+}
+
+function attachDesktopLyricsPollerOutput(proc) {
+  proc.stdout.on('data', (chunk) => {
+    if (desktopLyricsMousePoller !== proc) return;
+    desktopLyricsMousePollerBuffer += chunk.toString('utf8');
+    const lines = desktopLyricsMousePollerBuffer.split(/\r?\n/);
+    desktopLyricsMousePollerBuffer = lines.pop() || '';
+    lines.forEach((line) => {
+      if (line.trim() === 'MMB') handleDesktopLyricsGlobalMiddleClick();
+    });
+  });
+}
+
+function startPowerShellDesktopLyricsMousePoller() {
   if (process.platform !== 'win32' || desktopLyricsMousePoller) return;
   const script = `
 $ErrorActionPreference = "SilentlyContinue"
@@ -3658,39 +3684,116 @@ while ($true) {
 }
 `;
   try {
-    desktopLyricsMousePoller = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+    const proc = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    desktopLyricsMousePoller.stdout.on('data', (chunk) => {
-      desktopLyricsMousePollerBuffer += chunk.toString('utf8');
-      const lines = desktopLyricsMousePollerBuffer.split(/\r?\n/);
-      desktopLyricsMousePollerBuffer = lines.pop() || '';
-      lines.forEach((line) => {
-        if (line.trim() === 'MMB') handleDesktopLyricsGlobalMiddleClick();
-      });
+    desktopLyricsMousePoller = proc;
+    desktopLyricsMousePollerMode = 'powershell';
+    attachDesktopLyricsPollerOutput(proc);
+    proc.on('exit', () => {
+      if (desktopLyricsMousePoller === proc) {
+        desktopLyricsMousePoller = null;
+        desktopLyricsMousePollerBuffer = '';
+        desktopLyricsMousePollerMode = '';
+      }
     });
-    desktopLyricsMousePoller.on('exit', () => {
-      desktopLyricsMousePoller = null;
-      desktopLyricsMousePollerBuffer = '';
-    });
-    desktopLyricsMousePoller.on('error', () => {
-      desktopLyricsMousePoller = null;
-      desktopLyricsMousePollerBuffer = '';
+    proc.on('error', () => {
+      if (desktopLyricsMousePoller === proc) {
+        desktopLyricsMousePoller = null;
+        desktopLyricsMousePollerBuffer = '';
+        desktopLyricsMousePollerMode = '';
+      }
     });
   } catch (e) {
     desktopLyricsMousePoller = null;
     desktopLyricsMousePollerBuffer = '';
+    desktopLyricsMousePollerMode = '';
   }
 }
 
+function startDesktopLyricsMousePoller() {
+  if (process.platform !== 'win32' || desktopLyricsMousePoller) return;
+  const gen = ++desktopLyricsMousePollerGen;
+  ensureWinNativeHelper({ tempDir: NATIVE_HELPER_TEMP_PATH }).then((helperPath) => {
+    if (gen !== desktopLyricsMousePollerGen || desktopLyricsMousePoller) return;
+    if (!desktopLyricsWindow || desktopLyricsWindow.isDestroyed()) return;
+    if (!helperPath) {
+      startPowerShellDesktopLyricsMousePoller();
+      return;
+    }
+    const initialBounds = desktopLyricsHotBoundsOnScreen();
+    const args = ['--mouse-poller'];
+    if (initialBounds && initialBounds.width > 0 && initialBounds.height > 0) {
+      args.push(`${Math.round(initialBounds.x)},${Math.round(initialBounds.y)},${Math.max(1, Math.round(initialBounds.width))},${Math.max(1, Math.round(initialBounds.height))}`);
+    }
+    const startedAt = Date.now();
+    let fallbackTriggered = false;
+    const fallbackToPowerShell = () => {
+      if (fallbackTriggered) return;
+      fallbackTriggered = true;
+      if (gen === desktopLyricsMousePollerGen && desktopLyricsWindow && !desktopLyricsWindow.isDestroyed() && !desktopLyricsMousePoller) {
+        startPowerShellDesktopLyricsMousePoller();
+      }
+    };
+    try {
+      const proc = spawn(helperPath, args, {
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      desktopLyricsMousePoller = proc;
+      desktopLyricsMousePollerMode = 'native';
+      attachDesktopLyricsPollerOutput(proc);
+      syncDesktopLyricsMousePollerBounds();
+      proc.on('exit', (code) => {
+        const wasActive = desktopLyricsMousePoller === proc;
+        if (wasActive) {
+          desktopLyricsMousePoller = null;
+          desktopLyricsMousePollerBuffer = '';
+          desktopLyricsMousePollerMode = '';
+        }
+        if (wasActive && code !== 0 && Date.now() - startedAt < 2000) {
+          fallbackToPowerShell();
+        }
+      });
+      proc.on('error', () => {
+        if (desktopLyricsMousePoller === proc) {
+          desktopLyricsMousePoller = null;
+          desktopLyricsMousePollerBuffer = '';
+          desktopLyricsMousePollerMode = '';
+        }
+        fallbackToPowerShell();
+      });
+    } catch (e) {
+      desktopLyricsMousePoller = null;
+      desktopLyricsMousePollerBuffer = '';
+      desktopLyricsMousePollerMode = '';
+      fallbackToPowerShell();
+    }
+  }).catch(() => {
+    if (gen === desktopLyricsMousePollerGen && !desktopLyricsMousePoller && desktopLyricsWindow && !desktopLyricsWindow.isDestroyed()) {
+      startPowerShellDesktopLyricsMousePoller();
+    }
+  });
+}
+
 function stopDesktopLyricsMousePoller() {
+  desktopLyricsMousePollerGen += 1;
   if (!desktopLyricsMousePoller) return;
-  try {
-    desktopLyricsMousePoller.kill();
-  } catch (e) {}
+  const proc = desktopLyricsMousePoller;
+  const mode = desktopLyricsMousePollerMode;
   desktopLyricsMousePoller = null;
   desktopLyricsMousePollerBuffer = '';
+  desktopLyricsMousePollerMode = '';
+  if (mode === 'native' && proc.stdin && !proc.stdin.destroyed && !proc.stdin.writableEnded) {
+    try {
+      proc.stdin.write('QUIT\n');
+      proc.stdin.end();
+    } catch (e) {}
+  }
+  try {
+    proc.kill();
+  } catch (e) {}
 }
 
 function broadcastDesktopLyricsLockState() {
@@ -4941,6 +5044,7 @@ ipcMain.handle('mineradio-desktop-lyrics-set-hot-bounds', async (_event, bounds)
     const right = clampNumber(bounds && bounds.right, left + 1, 6000, left + 1);
     const bottom = clampNumber(bounds && bounds.bottom, top + 1, 6000, top + 1);
     desktopLyricsHotBounds = { left, top, right, bottom };
+    syncDesktopLyricsMousePollerBounds();
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e.message || 'DESKTOP_LYRICS_HOT_BOUNDS_FAILED' };
@@ -4971,6 +5075,7 @@ ipcMain.handle('mineradio-desktop-lyrics-move-by', async (_event, dx, dy) => {
     };
     desktopLyricsWindow.setBounds(next, false);
     desktopLyricsUserBounds = desktopLyricsWindow.getBounds();
+    syncDesktopLyricsMousePollerBounds();
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e.message || 'DESKTOP_LYRICS_MOVE_FAILED' };

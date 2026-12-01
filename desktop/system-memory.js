@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
+const { runWinNativeHelperJson } = require('./win-native-helper');
 
 const isWin = process.platform === 'win32';
 const SYSTEM_PURGE_AVAILABLE = isWin && process.env.MINERADIO_DISABLE_SYSTEM_MEMORY_PURGE !== '1';
@@ -312,8 +313,13 @@ function readJsonFile(filePath) {
   }
 }
 
-function probeProcessElevation() {
-  if (!isWin) return Promise.resolve(false);
+async function probeProcessElevation() {
+  if (!isWin) return false;
+  const nativeVal = await runWinNativeHelperJson(['--probe-elevation'], {
+    tempDir: ensureNativeTempPath(),
+    timeoutMs: 10000,
+  });
+  if (typeof nativeVal === 'boolean') return nativeVal;
   const scriptPath = writeTempScript('elev-check', [
     NATIVE_TYPE_BLOCK,
     'Write-Output ([MineradioMemNative]::IsTokenElevated() | ConvertTo-Json -Compress)',
@@ -328,24 +334,32 @@ function isProcessElevated() {
   return probeProcessElevation().catch(() => false);
 }
 
-function purgeSystemMemory(mask, options) {
+async function purgeSystemMemory(mask, options) {
   options = options || {};
   if (!SYSTEM_PURGE_AVAILABLE) {
-    return Promise.resolve({
+    return {
       ok: false,
       disabled: true,
       message: 'System memory purge is unavailable on this machine or disabled by environment.',
-    });
+    };
   }
   if (!SYSTEM_PURGE_ENABLED && options.manual !== true) {
-    return Promise.resolve({
+    return {
       ok: false,
       disabled: true,
       message: 'Automatic system memory purge is disabled by default to avoid foreground CPU spikes.',
-    });
+    };
   }
   if (!isWin) {
-    return Promise.resolve({ ok: false, unsupported: true, message: 'System memory purge is Windows-only.' });
+    return { ok: false, unsupported: true, message: 'System memory purge is Windows-only.' };
+  }
+  const normalizedMask = normalizeMask(mask);
+  const nativeData = await runWinNativeHelperJson(['--purge-list', String(normalizedMask)], {
+    tempDir: ensureNativeTempPath(),
+    timeoutMs: 90000,
+  });
+  if (nativeData && Array.isArray(nativeData.steps)) {
+    return parsePurgeResult(nativeData);
   }
   const scriptPath = writeTempScript('mem-purge', buildPurgeScript(mask, ''));
   return runPowerShellFile(scriptPath, 90000)
@@ -403,23 +417,16 @@ async function purgeSystemMemorySmart(mask, options) {
   return purgeSystemMemory(mask, options);
 }
 
-function queryExtendedMemoryStats() {
-  if (!isWin) return Promise.resolve(null);
+async function queryExtendedMemoryStats() {
+  if (!isWin) return null;
   const now = Date.now();
-  if (extendedCache.data && now - extendedCache.at < 8000) return Promise.resolve(extendedCache.data);
-  const scriptPath = writeTempScript('mem-stats', [
-    NATIVE_TYPE_BLOCK,
-    '$total = [MineradioMemNative]::GetTotalPhys()',
-    '$avail = [MineradioMemNative]::GetAvailPhys()',
-    '$load = [MineradioMemNative]::GetMemoryLoad()',
-    '$used = if ($total -gt $avail) { $total - $avail } else { 0 }',
-    '@{ totalBytes=$total; freeBytes=$avail; usedBytes=$used; loadPercent=$load } | ConvertTo-Json -Compress',
-  ]);
-  return runPowerShellFile(scriptPath, 15000).then((data) => {
+  if (extendedCache.data && now - extendedCache.at < 8000) return extendedCache.data;
+  const buildSnap = (data) => {
     if (!data) return null;
     const total = Number(data.totalBytes || 0);
     const free = Number(data.freeBytes || 0);
     const used = Number(data.usedBytes || 0);
+    if (!total) return null;
     const snap = {
       totalMB: Math.round(total / 1048576),
       freeMB: Math.round(free / 1048576),
@@ -429,6 +436,23 @@ function queryExtendedMemoryStats() {
     };
     extendedCache = { at: now, data: snap };
     return snap;
+  };
+  const nativeData = await runWinNativeHelperJson(['--memory-snapshot'], {
+    tempDir: ensureNativeTempPath(),
+    timeoutMs: 15000,
+  });
+  const nativeSnap = buildSnap(nativeData);
+  if (nativeSnap) return nativeSnap;
+  const scriptPath = writeTempScript('mem-stats', [
+    NATIVE_TYPE_BLOCK,
+    '$total = [MineradioMemNative]::GetTotalPhys()',
+    '$avail = [MineradioMemNative]::GetAvailPhys()',
+    '$load = [MineradioMemNative]::GetMemoryLoad()',
+    '$used = if ($total -gt $avail) { $total - $avail } else { 0 }',
+    '@{ totalBytes=$total; freeBytes=$avail; usedBytes=$used; loadPercent=$load } | ConvertTo-Json -Compress',
+  ]);
+  return runPowerShellFile(scriptPath, 15000).then((data) => {
+    return buildSnap(data);
   }).catch(() => null).finally(() => safeUnlink(scriptPath));
 }
 
@@ -444,12 +468,19 @@ async function getMemorySnapshotExtended() {
   });
 }
 
-function trimAppWorkingSets(pids) {
-  if (!isWin) return Promise.resolve({ ok: true, trimmed: 0, unsupported: true, scope: 'app' });
+async function trimAppWorkingSets(pids) {
+  if (!isWin) return { ok: true, trimmed: 0, unsupported: true, scope: 'app' };
   const list = Array.isArray(pids)
     ? pids.filter((pid) => Number.isFinite(Number(pid)) && Number(pid) > 0).map((pid) => Math.round(Number(pid)))
     : [];
   const pidLiteral = (list.length ? Array.from(new Set(list)) : [process.pid]).join(',');
+  const nativeData = await runWinNativeHelperJson(['--trim-pids', pidLiteral], {
+    tempDir: ensureNativeTempPath(),
+    timeoutMs: 20000,
+  });
+  if (nativeData && typeof nativeData.ok === 'boolean') {
+    return nativeData;
+  }
   const scriptPath = writeTempScript('mem-trim', [
     'Add-Type @\'',
     'using System; using System.Runtime.InteropServices;',
