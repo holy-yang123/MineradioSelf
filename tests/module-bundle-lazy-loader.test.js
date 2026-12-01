@@ -117,7 +117,7 @@ test('core bundle endpoint computes mtimeMs/size ETag, serves 304 when unchanged
     assert.notEqual(afterTouch.headers.etag, first.headers.etag, 'ETag must change immediately when a child module mtimeMs changes');
   } finally {
     if (tempServer) await new Promise((resolve) => tempServer.close(resolve));
-    await new Promise((resolve) => server.close(resolve));
+    if (server.listening) await new Promise((resolve) => server.close(resolve));
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
@@ -225,4 +225,95 @@ test('ensureMineradioFeatureLoaded coalesces concurrent requests and clears fail
     3,
     'after failed load, retry should re-request and complete both accountFlows scripts'
   );
+});
+
+test('core modules do not perform unguarded gestureRotation reads before gestureControl loads', () => {
+  const manifest = require(path.join(ROOT, 'public', 'js', 'module-manifest.js'));
+  for (const relPath of manifest.coreModules) {
+    const src = fs.readFileSync(path.join(ROOT, 'public', relPath), 'utf8');
+    const lines = src.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!/\bgestureRotation\./.test(line)) continue;
+      const contextWindow = lines.slice(Math.max(0, i - 3), i + 1).join('\n');
+      assert.match(
+        contextWindow,
+        /typeof gestureRotation !== ['"]undefined['"]/,
+        `unguarded gestureRotation read in ${relPath}:${i + 1}: ${line.trim()}`
+      );
+    }
+  }
+});
+
+test('setCamMode rolls back fx.cam when gestureControl lazy load fails', async () => {
+  const bindingsPath = path.join(ROOT, 'public', 'js', 'modules', '07-fx', '07-bindings-shelf-immersive.js');
+  const source = fs.readFileSync(bindingsPath, 'utf8');
+  const start = source.indexOf('async function setCamMode(m)');
+  const end = source.indexOf('\nif (typeof window.toggleGesturePlayerActions', start);
+  assert.ok(start >= 0 && end > start, 'setCamMode should exist in 07-bindings-shelf-immersive.js');
+  const fnSource = source.slice(start, end);
+
+  const fx = { cam: 'off' };
+  const toasts = [];
+  let syncCalls = 0;
+  const setCamMode = new Function(
+    'fx',
+    'window',
+    'syncGestureCameraUi',
+    'saveLyricLayout',
+    'showToast',
+    `${fnSource}\nreturn setCamMode;`
+  )(
+    fx,
+    {
+      ensureMineradioFeatureLoaded: async () => {
+        throw new Error('network error');
+      },
+    },
+    () => { syncCalls += 1; },
+    () => {},
+    (msg) => { toasts.push(msg); }
+  );
+
+  const ok = await setCamMode('gesture');
+  assert.equal(ok, false);
+  assert.equal(fx.cam, 'off', 'fx.cam must roll back to previous value when lazy load fails');
+  assert.ok(syncCalls >= 1);
+  assert.ok(toasts.length >= 1);
+});
+
+test('core bundle separates modules with newlines so trailing line comments cannot swallow next module', async () => {
+  const prevPort = process.env.PORT;
+  const prevHost = process.env.HOST;
+  process.env.PORT = '0';
+  process.env.HOST = '127.0.0.1';
+  const server = require(path.join(ROOT, 'server.js'));
+  process.env.PORT = prevPort;
+  process.env.HOST = prevHost;
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mineradio-bundle-newline-'));
+  let tempServer = null;
+  try {
+    fs.writeFileSync(path.join(tempDir, 'a.js'), 'window.__FIRST = 1; // trailing comment', 'utf8');
+    fs.writeFileSync(path.join(tempDir, 'b.js'), 'window.__SECOND = 2;', 'utf8');
+
+    const handler = server.createCoreBundleHandler({
+      publicDir: tempDir,
+      coreModules: ['a.js', 'b.js'],
+    });
+    tempServer = http.createServer((req, res) => handler(req, res));
+    await new Promise((resolve) => tempServer.listen(0, '127.0.0.1', resolve));
+    const { port } = tempServer.address();
+    const res = await requestOnce(`http://127.0.0.1:${port}/js/mineradio-core.bundle.js`);
+    assert.equal(res.statusCode, 200);
+
+    const sandbox = { window: {} };
+    vm.runInNewContext(res.body, sandbox);
+    assert.equal(sandbox.window.__FIRST, 1);
+    assert.equal(sandbox.window.__SECOND, 2);
+  } finally {
+    if (tempServer) await new Promise((resolve) => tempServer.close(resolve));
+    if (server.listening) await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });

@@ -752,12 +752,12 @@ function cyclePlayMode() {
 updatePlayModeButton(false);
 
 if (typeof window.toggleCuefieldAutoMix !== 'function') {
-  window.toggleCuefieldAutoMix = async function toggleCuefieldAutoMixLazyEntry() {
+  window.toggleCuefieldAutoMix = async function toggleCuefieldAutoMixLazyEntry(...args) {
     if (typeof window.ensureMineradioFeatureLoaded === 'function') {
       await window.ensureMineradioFeatureLoaded('cuefield');
     }
     if (typeof window.toggleCuefieldAutoMix === 'function' && window.toggleCuefieldAutoMix !== toggleCuefieldAutoMixLazyEntry) {
-      return window.toggleCuefieldAutoMix();
+      return window.toggleCuefieldAutoMix(...args);
     }
   };
 }

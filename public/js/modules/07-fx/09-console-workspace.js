@@ -1079,22 +1079,22 @@ window.undoFxConsoleHistory = undoFxConsoleHistory;
 window.rollbackFxConsoleHistoryTo = rollbackFxConsoleHistoryTo;
 
 if (typeof window.openWallpaperEngineLibrary !== 'function') {
-  window.openWallpaperEngineLibrary = async function openWallpaperEngineLibraryLazyEntry() {
+  window.openWallpaperEngineLibrary = async function openWallpaperEngineLibraryLazyEntry(...args) {
     if (typeof window.ensureMineradioFeatureLoaded === 'function') {
       await window.ensureMineradioFeatureLoaded('wallpaperLibrary');
     }
     if (typeof window.openWallpaperEngineLibrary === 'function' && window.openWallpaperEngineLibrary !== openWallpaperEngineLibraryLazyEntry) {
-      return window.openWallpaperEngineLibrary();
+      return window.openWallpaperEngineLibrary(...args);
     }
   };
 }
 if (typeof window.refreshWallpaperEngineLibrary !== 'function') {
-  window.refreshWallpaperEngineLibrary = async function refreshWallpaperEngineLibraryLazyEntry() {
+  window.refreshWallpaperEngineLibrary = async function refreshWallpaperEngineLibraryLazyEntry(...args) {
     if (typeof window.ensureMineradioFeatureLoaded === 'function') {
       await window.ensureMineradioFeatureLoaded('wallpaperLibrary');
     }
     if (typeof window.refreshWallpaperEngineLibrary === 'function' && window.refreshWallpaperEngineLibrary !== refreshWallpaperEngineLibraryLazyEntry) {
-      return window.refreshWallpaperEngineLibrary();
+      return window.refreshWallpaperEngineLibrary(...args);
     }
   };
 }

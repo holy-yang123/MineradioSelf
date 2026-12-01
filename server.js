@@ -451,8 +451,10 @@ function createCoreBundleHandler(options = {}) {
       const hash = crypto.createHash('sha1').update(fingerprintParts.join('|')).digest('hex');
       const etag = '"' + hash + '"';
       if (!cached.body || cached.etag !== etag) {
+        const newline = Buffer.from('\n');
         const chunks = [];
         for (let i = 0; i < absPaths.length; i++) {
+          if (i > 0) chunks.push(newline);
           chunks.push(fs.readFileSync(absPaths[i]));
         }
         cached.body = Buffer.concat(chunks);

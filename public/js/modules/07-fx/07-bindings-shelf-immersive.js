@@ -742,6 +742,7 @@ function toggleImmersiveMode() {
 async function setCamMode(m) {
   if (m === 'head') m = 'gesture'; // v8: 头部追踪已下线, 兼容旧设置
   m = m === 'gesture' ? 'gesture' : 'off';
+  var prevCam = fx.cam;
   fx.cam = m;
   if (m === 'off') {
     if (typeof stopGestureControl === 'function') stopGestureControl();
@@ -750,7 +751,14 @@ async function setCamMode(m) {
     return true;
   }
   if (typeof window.ensureMineradioFeatureLoaded === 'function') {
-    await window.ensureMineradioFeatureLoaded('gestureControl');
+    try {
+      await window.ensureMineradioFeatureLoaded('gestureControl');
+    } catch (_) {
+      fx.cam = prevCam;
+      if (typeof syncGestureCameraUi === 'function') syncGestureCameraUi();
+      if (typeof showToast === 'function') showToast('手势识别模块加载失败，请重试');
+      return false;
+    }
   }
   if (typeof syncGestureCameraUi === 'function') syncGestureCameraUi();
   saveLyricLayout({ user: true, reason: 'cam' });
@@ -760,32 +768,32 @@ async function setCamMode(m) {
 }
 
 if (typeof window.toggleGesturePlayerActions !== 'function') {
-  window.toggleGesturePlayerActions = async function toggleGesturePlayerActionsLazyEntry() {
+  window.toggleGesturePlayerActions = async function toggleGesturePlayerActionsLazyEntry(...args) {
     if (typeof window.ensureMineradioFeatureLoaded === 'function') {
       await window.ensureMineradioFeatureLoaded('gestureControl');
     }
     if (typeof window.toggleGesturePlayerActions === 'function' && window.toggleGesturePlayerActions !== toggleGesturePlayerActionsLazyEntry) {
-      return window.toggleGesturePlayerActions();
+      return window.toggleGesturePlayerActions(...args);
     }
   };
 }
 if (typeof window.toggleGestureHandOverlay !== 'function') {
-  window.toggleGestureHandOverlay = async function toggleGestureHandOverlayLazyEntry() {
+  window.toggleGestureHandOverlay = async function toggleGestureHandOverlayLazyEntry(...args) {
     if (typeof window.ensureMineradioFeatureLoaded === 'function') {
       await window.ensureMineradioFeatureLoaded('gestureControl');
     }
     if (typeof window.toggleGestureHandOverlay === 'function' && window.toggleGestureHandOverlay !== toggleGestureHandOverlayLazyEntry) {
-      return window.toggleGestureHandOverlay();
+      return window.toggleGestureHandOverlay(...args);
     }
   };
 }
 if (typeof window.setGestureSensitivity !== 'function') {
-  window.setGestureSensitivity = async function setGestureSensitivityLazyEntry(mode) {
+  window.setGestureSensitivity = async function setGestureSensitivityLazyEntry(...args) {
     if (typeof window.ensureMineradioFeatureLoaded === 'function') {
       await window.ensureMineradioFeatureLoaded('gestureControl');
     }
     if (typeof window.setGestureSensitivity === 'function' && window.setGestureSensitivity !== setGestureSensitivityLazyEntry) {
-      return window.setGestureSensitivity(mode);
+      return window.setGestureSensitivity(...args);
     }
   };
 }

@@ -672,8 +672,10 @@ function updateSkullParticleLayer(dt) {
   skullParticleGroup.scale.x += (targetScale - skullParticleGroup.scale.x) * Math.min(1, dt * 4.6);
   skullParticleGroup.scale.y = skullParticleGroup.scale.x;
   skullParticleGroup.scale.z = skullParticleGroup.scale.x;
-  var targetRotY = SKULL_MODEL_BASE_ROTATION_Y + (orbit.centerLocked ? 0 : (headParallax.active ? headParallax.x * 0.5 : 0) + gestureRotation.y);
-  var targetRotX = SKULL_MODEL_BASE_ROTATION_X + (orbit.centerLocked ? 0 : (headParallax.active ? -headParallax.y * 0.35 : 0) + gestureRotation.x);
+  var gestRotY = typeof gestureRotation !== 'undefined' && gestureRotation ? gestureRotation.y : 0;
+  var gestRotX = typeof gestureRotation !== 'undefined' && gestureRotation ? gestureRotation.x : 0;
+  var targetRotY = SKULL_MODEL_BASE_ROTATION_Y + (orbit.centerLocked ? 0 : (headParallax.active ? headParallax.x * 0.5 : 0) + gestRotY);
+  var targetRotX = SKULL_MODEL_BASE_ROTATION_X + (orbit.centerLocked ? 0 : (headParallax.active ? -headParallax.y * 0.35 : 0) + gestRotX);
   var rotEase = Math.min(1, dt * 7.4);
   skullParticleGroup.rotation.y += (targetRotY - skullParticleGroup.rotation.y) * rotEase;
   skullParticleGroup.rotation.x += (targetRotX - skullParticleGroup.rotation.x) * rotEase;

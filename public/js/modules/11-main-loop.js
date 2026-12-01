@@ -668,8 +668,10 @@ function animate() {
   if (bloomParticles) bloomParticles.visible = !skullPresetActive && !workshopPresetActive && !presetStarRiverMuted && fx.bloom && fx.bloomStrength > 0.01;
   if (floatGroup) floatGroup.visible = !skullPresetActive && !workshopPresetActive;
   if (backCoverGroup) backCoverGroup.visible = !skullPresetActive && !workshopPresetActive;
-  var targetRotY = orbit.centerLocked ? 0 : (headParallax.active ? headParallax.x * 0.5 : 0) + gestureRotation.y;
-  var targetRotX = orbit.centerLocked ? 0 : (headParallax.active ? -headParallax.y * 0.35 : 0) + gestureRotation.x;
+  var gestRotY = typeof gestureRotation !== 'undefined' && gestureRotation ? gestureRotation.y : 0;
+  var gestRotX = typeof gestureRotation !== 'undefined' && gestureRotation ? gestureRotation.x : 0;
+  var targetRotY = orbit.centerLocked ? 0 : (headParallax.active ? headParallax.x * 0.5 : 0) + gestRotY;
+  var targetRotX = orbit.centerLocked ? 0 : (headParallax.active ? -headParallax.y * 0.35 : 0) + gestRotX;
   particles.rotation.y += (targetRotY - particles.rotation.y) * 0.055;
   particles.rotation.x += (targetRotX - particles.rotation.x) * 0.055;
   if (bloomParticles) {
