@@ -32,6 +32,21 @@ var adaptiveFrameLoadState = {
   pressure: 0,
   level: 0
 };
+var ADAPTIVE_QUALITY_GUARD_PROFILES = [
+  { level: 0, dprScale: 1, bloomScale: 1, cssBlurLevel: 0 },
+  { level: 1, dprScale: 0.88, bloomScale: 0.72, cssBlurLevel: 1 },
+  { level: 2, dprScale: 0.78, bloomScale: 0.50, cssBlurLevel: 2 }
+];
+var frameGuardState = {
+  level: 0,
+  dprScale: 1,
+  bloomScale: 1,
+  cssBlurLevel: 0,
+  highSince: null,
+  level2Since: null,
+  recoverSince: null,
+  lastEvaluatedAt: 0
+};
 function roundRenderNumber(value, digits) {
   var scale = Math.pow(10, digits || 0);
   return Math.round((Number(value) || 0) * scale) / scale;
@@ -88,6 +103,109 @@ function adaptiveFrameLoadSnapshot() {
     level: adaptiveFrameLoadState.level || 0
   };
 }
+function runtimeFrameGuardLevel() {
+  return frameGuardState.level || 0;
+}
+function runtimeAdaptiveGuardSnapshot() {
+  return {
+    level: frameGuardState.level || 0,
+    dprScale: frameGuardState.dprScale || 1,
+    bloomScale: frameGuardState.bloomScale || 1,
+    cssBlurLevel: frameGuardState.cssBlurLevel || 0
+  };
+}
+function applyAdaptiveQualityGuardSideEffects(level, bloomScale) {
+  if (typeof applyRendererPowerMode === 'function') applyRendererPowerMode();
+  if (typeof applyCssCompositorBudget === 'function') applyCssCompositorBudget(undefined, level);
+  if (typeof uniforms !== 'undefined' && uniforms && uniforms.uBloomStrength && typeof fx !== 'undefined' && fx) {
+    uniforms.uBloomStrength.value = fx.bloom ? (Number(fx.bloomStrength) || 0) * bloomScale : 0;
+  }
+  if (typeof renderPerfState !== 'undefined' && renderPerfState) {
+    renderPerfState.guardLevel = level;
+    renderPerfState.guardDprScale = frameGuardState.dprScale;
+    renderPerfState.guardBloomScale = frameGuardState.bloomScale;
+    renderPerfState.guardCssBlurLevel = frameGuardState.cssBlurLevel;
+  }
+}
+function setAdaptiveQualityGuardProfile(level) {
+  var idx = Math.max(0, Math.min(2, Number(level) || 0));
+  var profile = ADAPTIVE_QUALITY_GUARD_PROFILES[idx];
+  var prevLevel = frameGuardState.level || 0;
+  frameGuardState.level = profile.level;
+  frameGuardState.dprScale = profile.dprScale;
+  frameGuardState.bloomScale = profile.bloomScale;
+  frameGuardState.cssBlurLevel = profile.cssBlurLevel;
+  if (prevLevel !== profile.level) {
+    applyAdaptiveQualityGuardSideEffects(profile.level, profile.bloomScale);
+  }
+  return runtimeAdaptiveGuardSnapshot();
+}
+function resetAdaptiveQualityGuard() {
+  frameGuardState.highSince = null;
+  frameGuardState.level2Since = null;
+  frameGuardState.recoverSince = null;
+  return setAdaptiveQualityGuardProfile(0);
+}
+function evaluateAdaptiveQualityGuard(pressure, now, fxState) {
+  var ts = (now === undefined || now === null || isNaN(Number(now))) ? performance.now() : Number(now);
+  var p = Number(pressure);
+  if (!isFinite(p) || p < 0) p = 0;
+  var stateFx = fxState || (typeof fx !== 'undefined' ? fx : null);
+  var quality = stateFx
+    ? (typeof normalizePerformanceQuality === 'function' ? normalizePerformanceQuality(stateFx.performanceQuality) : String(stateFx.performanceQuality || 'balanced'))
+    : 'balanced';
+  frameGuardState.lastEvaluatedAt = ts;
+  if ((stateFx && stateFx.adaptiveQualityGuard === false) || quality === 'ultra') {
+    return resetAdaptiveQualityGuard();
+  }
+  var nextLevel = frameGuardState.level || 0;
+  if (nextLevel === 0) {
+    if (p >= 2.5) {
+      if (frameGuardState.highSince === null) frameGuardState.highSince = ts;
+      if (ts - frameGuardState.highSince >= 2000) {
+        nextLevel = 1;
+        frameGuardState.recoverSince = null;
+        frameGuardState.level2Since = p >= 5.0 ? ts : null;
+      }
+    } else {
+      frameGuardState.highSince = null;
+      frameGuardState.level2Since = null;
+    }
+  } else if (nextLevel === 1) {
+    if (p >= 5.0) {
+      if (frameGuardState.level2Since === null) frameGuardState.level2Since = ts;
+      frameGuardState.recoverSince = null;
+      if (ts - frameGuardState.level2Since >= 3000) {
+        nextLevel = 2;
+      }
+    } else {
+      frameGuardState.level2Since = null;
+      if (p <= 0.8) {
+        if (frameGuardState.recoverSince === null) frameGuardState.recoverSince = ts;
+        if (ts - frameGuardState.recoverSince >= 5000) {
+          nextLevel = 0;
+          frameGuardState.highSince = null;
+          frameGuardState.recoverSince = null;
+        }
+      } else {
+        frameGuardState.recoverSince = null;
+      }
+    }
+  } else {
+    if (p <= 0.8) {
+      if (frameGuardState.recoverSince === null) frameGuardState.recoverSince = ts;
+      if (ts - frameGuardState.recoverSince >= 5000) {
+        nextLevel = 0;
+        frameGuardState.highSince = null;
+        frameGuardState.level2Since = null;
+        frameGuardState.recoverSince = null;
+      }
+    } else {
+      frameGuardState.recoverSince = null;
+    }
+  }
+  return setAdaptiveQualityGuardProfile(nextLevel);
+}
 function clampAdaptiveCadenceDivisor(displayHz, divisor, minFps) {
   divisor = Math.max(1, Math.round(Number(divisor) || 1));
   minFps = Math.max(1, Number(minFps) || 60);
@@ -139,7 +257,10 @@ function getRenderPixelRatio() {
   var quality = renderQualityProfile();
   var budgetCap = Math.sqrt(quality.budget / cssPixels);
   var cap = Math.min(quality.cap, budgetCap);
-  return Math.max(quality.min, Math.min(device, cap));
+  var dprScale = (typeof frameGuardState !== 'undefined' && frameGuardState && Number(frameGuardState.dprScale) > 0)
+    ? Number(frameGuardState.dprScale)
+    : 1;
+  return Math.max(quality.min, Math.min(device, cap) * dprScale);
 }
 function getRenderPixelLoad() {
   var ratio = getRenderPixelRatio();

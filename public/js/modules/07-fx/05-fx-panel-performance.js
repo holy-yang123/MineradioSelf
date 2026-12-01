@@ -151,6 +151,10 @@ function updatePerformanceControls() {
   });
   var liveBackgroundKeepToggle = document.getElementById('t-liveBackgroundKeep');
   if (liveBackgroundKeepToggle) liveBackgroundKeepToggle.classList.toggle('on', fx.liveBackgroundKeep === true);
+  var adaptiveGuardToggle = document.getElementById('t-adaptiveQualityGuard');
+  if (adaptiveGuardToggle) adaptiveGuardToggle.classList.toggle('on', fx.adaptiveQualityGuard !== false);
+  var idlePowerSaveToggle = document.getElementById('t-idlePowerSave');
+  if (idlePowerSaveToggle) idlePowerSaveToggle.classList.toggle('on', fx.idlePowerSave !== false);
 }
 var SONIC_ORIGINAL_FX_CONTROL_IDS = [
   'fx-sonic-ground-section', 'fx-sonicamp', 'fx-sonicspeed', 'fx-sonicdensity', 'fx-sonicrange', 'fx-soniclower', 'fx-sonicdepth', 'fx-sonicautorotate',
@@ -202,6 +206,9 @@ function setPerformanceQualityMode(mode, silent) {
   var next = normalizePerformanceQuality(mode);
   fx.performanceQuality = next;
   updatePerformanceControls();
+  if (next === 'ultra' && typeof resetAdaptiveQualityGuard === 'function') {
+    resetAdaptiveQualityGuard();
+  }
   applyRendererPowerMode();
   saveLyricLayout({ user: true, reason: 'performanceQuality' });
   if (!silent) {

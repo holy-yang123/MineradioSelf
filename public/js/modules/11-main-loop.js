@@ -13,6 +13,10 @@ var renderPerfState = {
   adaptivePressure: 0,
   adaptiveFrameCostMs: 0,
   adaptiveCadenceTick: 0,
+  guardLevel: 0,
+  guardDprScale: 1,
+  guardBloomScale: 1,
+  guardCssBlurLevel: 0,
   lastRenderAt: 0,
   lastSampleAt: performance.now()
 };
@@ -743,6 +747,15 @@ function animate() {
     if (frameLoad) {
       renderPerfState.adaptiveFrameCostMs = frameLoad.avgMs;
       renderPerfState.adaptivePressure = frameLoad.level;
+    }
+    if (typeof evaluateAdaptiveQualityGuard === 'function') {
+      var guardState = evaluateAdaptiveQualityGuard(frameLoad ? frameLoad.pressure : 0, now, fx);
+      if (guardState) {
+        renderPerfState.guardLevel = guardState.level;
+        renderPerfState.guardDprScale = guardState.dprScale;
+        renderPerfState.guardBloomScale = guardState.bloomScale;
+        renderPerfState.guardCssBlurLevel = guardState.cssBlurLevel;
+      }
     }
   }
   if (perfProbe && perfProbe.mark) perfProbe.mark('frame.total', frameCostMs);

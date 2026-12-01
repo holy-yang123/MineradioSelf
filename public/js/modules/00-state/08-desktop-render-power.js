@@ -330,8 +330,20 @@ function collectRuntimePerfSnapshot(now) {
       foregroundFpsMode: renderPerfState.foregroundFpsMode,
       interactionBoost: renderPerfState.interactionBoost,
       skipped: renderPerfState.skipped,
-      longFrames: renderPerfState.longFrames
+      longFrames: renderPerfState.longFrames,
+      guardLevel: renderPerfState.guardLevel || 0,
+      guardDprScale: renderPerfState.guardDprScale || 1,
+      guardBloomScale: renderPerfState.guardBloomScale || 1,
+      guardCssBlurLevel: renderPerfState.guardCssBlurLevel || 0
     } : null,
+    qualityGuard: (typeof runtimeAdaptiveGuardSnapshot === 'function')
+      ? runtimeAdaptiveGuardSnapshot()
+      : ((typeof frameGuardState !== 'undefined' && frameGuardState) ? {
+          level: frameGuardState.level || 0,
+          dprScale: frameGuardState.dprScale || 1,
+          bloomScale: frameGuardState.bloomScale || 1,
+          cssBlurLevel: frameGuardState.cssBlurLevel || 0
+        } : null),
     runtime: runtimePerfState,
     gpu: runtimeGpuDiagnostics || (runtimeGpuDiagnosticsError ? { error: runtimeGpuDiagnosticsError } : null),
     hardware: refreshRuntimeHardwareSurfaceProfile(),

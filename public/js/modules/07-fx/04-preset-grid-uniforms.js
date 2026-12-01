@@ -114,7 +114,10 @@ function syncFxUniforms() {
   uniforms.uScatter.value = fx.scatter;
   uniforms.uCoverRes.value = normalizeCoverResolution(fx.coverResolution);
   uniforms.uBgFade.value = fx.bgFade;
-  uniforms.uBloomStrength.value = fx.bloom ? fx.bloomStrength : 0;
+  var guardBloomScale = (typeof frameGuardState !== 'undefined' && frameGuardState && Number(frameGuardState.bloomScale) > 0)
+    ? Number(frameGuardState.bloomScale)
+    : 1;
+  uniforms.uBloomStrength.value = fx.bloom ? fx.bloomStrength * guardBloomScale : 0;
   if (uniforms.uBackdropAdapt) uniforms.uBackdropAdapt.value = fx.coverBackdropAdapt !== false
     ? clampRange(Number(fx.lyricBackgroundAdapt) || 0, 0, 1)
     : 0;
