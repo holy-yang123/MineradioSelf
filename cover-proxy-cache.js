@@ -1,0 +1,385 @@
+'use strict';
+
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const DEFAULT_MEMORY_LIMIT_BYTES = 24 * 1024 * 1024; // 24MB
+const DEFAULT_MAX_ENTRY_BYTES = 2 * 1024 * 1024; // 2MB
+const DEFAULT_DISK_LIMIT_BYTES = 128 * 1024 * 1024; // 128MB
+const CACHE_MAGIC = Buffer.from('MRCC');
+const CACHE_FILE_EXT = '.cache';
+const MAX_META_BYTES = 64 * 1024;
+
+function resolveCacheDir(explicitDir) {
+  if (typeof explicitDir === 'string' && explicitDir.trim()) {
+    return explicitDir.trim();
+  }
+  const envDir = process.env.MINERADIO_COVER_CACHE_DIR;
+  if (typeof envDir === 'string' && envDir.trim()) {
+    return envDir.trim();
+  }
+  return path.join(os.tmpdir(), 'mineradio-cover-cache');
+}
+
+function hashUrl(url) {
+  return crypto.createHash('sha256').update(String(url)).digest('hex');
+}
+
+function toBuffer(value) {
+  if (Buffer.isBuffer(value)) return value;
+  if (value instanceof ArrayBuffer) return Buffer.from(value);
+  if (ArrayBuffer.isView(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  if (typeof value === 'string') return Buffer.from(value);
+  return Buffer.alloc(0);
+}
+
+function normalizeFetchedResponse(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return { status: 502, contentType: '', contentLength: null, buffer: Buffer.alloc(0) };
+  }
+  const status = Number(raw.status) || 0;
+  const contentType = typeof raw.contentType === 'string' ? raw.contentType : '';
+  const contentLength = raw.contentLength != null ? String(raw.contentLength) : null;
+  const buffer = toBuffer(raw.buffer);
+  return { status, contentType, contentLength, buffer };
+}
+
+function isCacheableResponse(res) {
+  return Boolean(
+    res &&
+    res.status === 200 &&
+    /^image\//i.test(String(res.contentType || '').trim())
+  );
+}
+
+function encodeCacheFile(url, contentType, buffer) {
+  const metaJson = Buffer.from(JSON.stringify({
+    url: String(url),
+    contentType: String(contentType || ''),
+    size: buffer.length,
+  }), 'utf8');
+  const header = Buffer.allocUnsafe(8);
+  CACHE_MAGIC.copy(header, 0);
+  header.writeUInt32BE(metaJson.length, 4);
+  return Buffer.concat([header, metaJson, buffer]);
+}
+
+function decodeCacheFile(rawBuf) {
+  if (!Buffer.isBuffer(rawBuf) || rawBuf.length < 8) return null;
+  if (!rawBuf.subarray(0, 4).equals(CACHE_MAGIC)) return null;
+  const metaLen = rawBuf.readUInt32BE(4);
+  if (metaLen === 0 || metaLen > MAX_META_BYTES || 8 + metaLen > rawBuf.length) return null;
+  let meta;
+  try {
+    meta = JSON.parse(rawBuf.subarray(8, 8 + metaLen).toString('utf8'));
+  } catch (_) {
+    return null;
+  }
+  if (!meta || typeof meta.url !== 'string' || typeof meta.contentType !== 'string') return null;
+  const payload = rawBuf.subarray(8 + metaLen);
+  if (payload.length !== Number(meta.size)) return null;
+  return {
+    url: meta.url,
+    contentType: meta.contentType,
+    buffer: payload,
+  };
+}
+
+async function readCacheFileMeta(filePath) {
+  const fh = await fs.promises.open(filePath, 'r');
+  try {
+    const head = Buffer.alloc(8);
+    const r1 = await fh.read(head, 0, 8, 0);
+    if (r1.bytesRead < 8 || !head.subarray(0, 4).equals(CACHE_MAGIC)) return null;
+    const metaLen = head.readUInt32BE(4);
+    if (metaLen === 0 || metaLen > MAX_META_BYTES) return null;
+    const metaBuf = Buffer.alloc(metaLen);
+    const r2 = await fh.read(metaBuf, 0, metaLen, 8);
+    if (r2.bytesRead < metaLen) return null;
+    const meta = JSON.parse(metaBuf.toString('utf8'));
+    if (!meta || typeof meta.url !== 'string' || typeof meta.contentType !== 'string') return null;
+    const stat = await fh.stat();
+    const payloadSize = stat.size - 8 - metaLen;
+    if (payloadSize < 0 || payloadSize !== Number(meta.size)) return null;
+    return {
+      url: meta.url,
+      contentType: meta.contentType,
+      size: payloadSize,
+      mtimeMs: stat.mtimeMs,
+    };
+  } catch (_) {
+    return null;
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+
+/**
+ * Creates a two-level (memory LRU + disk LRU) cover proxy cache with in-flight request coalescing.
+ */
+function createCoverProxyCache(options = {}) {
+  const cacheDir = resolveCacheDir(options.cacheDir);
+  const memoryLimitBytes = options.memoryLimitBytes === undefined
+    ? DEFAULT_MEMORY_LIMIT_BYTES
+    : Math.max(0, Number(options.memoryLimitBytes) || 0);
+  const maxEntryBytes = options.maxEntryBytes === undefined
+    ? DEFAULT_MAX_ENTRY_BYTES
+    : Math.max(0, Number(options.maxEntryBytes) || 0);
+  const diskLimitBytes = options.diskLimitBytes === undefined
+    ? DEFAULT_DISK_LIMIT_BYTES
+    : Math.max(0, Number(options.diskLimitBytes) || 0);
+
+  const memMap = new Map();
+  let memoryBytes = 0;
+
+  const diskIndex = new Map();
+  let diskBytes = 0;
+  let diskReady = false;
+  let diskDisabled = false;
+  let diskInitPromise = null;
+
+  const inFlight = new Map();
+
+  function touchDiskIndex(key) {
+    const existing = diskIndex.get(key);
+    if (!existing) return;
+    diskIndex.delete(key);
+    diskIndex.set(key, existing);
+  }
+
+  function getFromMemory(key) {
+    const entry = memMap.get(key);
+    if (!entry) return null;
+    memMap.delete(key);
+    memMap.set(key, entry);
+    touchDiskIndex(key);
+    return {
+      status: 200,
+      contentType: entry.contentType,
+      contentLength: String(entry.size),
+      buffer: entry.buffer,
+    };
+  }
+
+  function setMemory(key, entry) {
+    const size = entry.buffer.length;
+    if (memoryLimitBytes <= 0 || size > maxEntryBytes || size > memoryLimitBytes) {
+      return;
+    }
+    const existing = memMap.get(key);
+    if (existing) {
+      memoryBytes -= existing.size;
+      memMap.delete(key);
+    }
+    while (memoryBytes + size > memoryLimitBytes && memMap.size > 0) {
+      const oldestKey = memMap.keys().next().value;
+      const oldest = memMap.get(oldestKey);
+      memMap.delete(oldestKey);
+      if (oldest) memoryBytes -= oldest.size;
+    }
+    memMap.set(key, {
+      contentType: entry.contentType,
+      buffer: entry.buffer,
+      size,
+    });
+    memoryBytes += size;
+  }
+
+  function removeDiskIndexEntry(key) {
+    const existing = diskIndex.get(key);
+    if (!existing) return;
+    diskBytes -= existing.size;
+    if (diskBytes < 0) diskBytes = 0;
+    diskIndex.delete(key);
+  }
+
+  async function evictDiskIfNeeded() {
+    while (diskBytes > diskLimitBytes && diskIndex.size > 0) {
+      const oldestKey = diskIndex.keys().next().value;
+      const oldest = diskIndex.get(oldestKey);
+      removeDiskIndexEntry(oldestKey);
+      if (oldest && oldest.filePath) {
+        await fs.promises.unlink(oldest.filePath).catch(() => {});
+      }
+    }
+  }
+
+  async function ensureDiskInitialized() {
+    if (diskReady || diskDisabled || diskLimitBytes <= 0) return;
+    if (diskInitPromise) {
+      await diskInitPromise;
+      return;
+    }
+    diskInitPromise = (async () => {
+      try {
+        await fs.promises.mkdir(cacheDir, { recursive: true });
+        const entries = await fs.promises.readdir(cacheDir, { withFileTypes: true });
+        const discovered = [];
+        for (const dirent of entries) {
+          if (!dirent.isFile() || !dirent.name.endsWith(CACHE_FILE_EXT)) continue;
+          const key = dirent.name.slice(0, -CACHE_FILE_EXT.length);
+          const filePath = path.join(cacheDir, dirent.name);
+          const meta = await readCacheFileMeta(filePath);
+          if (!meta) {
+            await fs.promises.unlink(filePath).catch(() => {});
+            continue;
+          }
+          discovered.push({
+            key,
+            filePath,
+            size: meta.size,
+            contentType: meta.contentType,
+            url: meta.url,
+            mtimeMs: meta.mtimeMs,
+          });
+        }
+        discovered.sort((a, b) => a.mtimeMs - b.mtimeMs);
+        for (const item of discovered) {
+          diskIndex.set(item.key, {
+            filePath: item.filePath,
+            size: item.size,
+            contentType: item.contentType,
+            url: item.url,
+          });
+          diskBytes += item.size;
+        }
+        await evictDiskIfNeeded();
+        diskReady = true;
+      } catch (_) {
+        diskDisabled = true;
+      }
+    })();
+    await diskInitPromise;
+  }
+
+  async function readFromDisk(key, url) {
+    try {
+      await ensureDiskInitialized();
+      if (diskDisabled || diskLimitBytes <= 0) return null;
+      const entry = diskIndex.get(key);
+      if (!entry) return null;
+      const raw = await fs.promises.readFile(entry.filePath);
+      const decoded = decodeCacheFile(raw);
+      if (!decoded || decoded.url !== url) {
+        removeDiskIndexEntry(key);
+        await fs.promises.unlink(entry.filePath).catch(() => {});
+        return null;
+      }
+      diskIndex.delete(key);
+      diskIndex.set(key, entry);
+      const now = new Date();
+      fs.promises.utimes(entry.filePath, now, now).catch(() => {});
+      return {
+        status: 200,
+        contentType: decoded.contentType,
+        contentLength: String(decoded.buffer.length),
+        buffer: decoded.buffer,
+      };
+    } catch (_) {
+      removeDiskIndexEntry(key);
+      return null;
+    }
+  }
+
+  async function writeToDisk(key, url, entry) {
+    let tmpPath = '';
+    try {
+      await ensureDiskInitialized();
+      if (diskDisabled || diskLimitBytes <= 0) return;
+      const size = entry.buffer.length;
+      if (size > diskLimitBytes) return;
+
+      const targetPath = path.join(cacheDir, `${key}${CACHE_FILE_EXT}`);
+      tmpPath = path.join(
+        cacheDir,
+        `${key}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`
+      );
+      const encoded = encodeCacheFile(url, entry.contentType, entry.buffer);
+      await fs.promises.writeFile(tmpPath, encoded);
+      await fs.promises.rename(tmpPath, targetPath);
+      tmpPath = '';
+
+      removeDiskIndexEntry(key);
+      diskIndex.set(key, {
+        filePath: targetPath,
+        size,
+        contentType: entry.contentType,
+        url,
+      });
+      diskBytes += size;
+      await evictDiskIfNeeded();
+    } catch (_) {
+      if (tmpPath) {
+        await fs.promises.unlink(tmpPath).catch(() => {});
+      }
+    }
+  }
+
+  async function getOrFetch(url, fetcher) {
+    if (typeof url !== 'string' || !url) {
+      throw new TypeError('cover url must be a non-empty string');
+    }
+    if (typeof fetcher !== 'function') {
+      throw new TypeError('fetcher must be a function');
+    }
+
+    const key = hashUrl(url);
+    const memHit = getFromMemory(key);
+    if (memHit) return memHit;
+
+    const existingFlight = inFlight.get(key);
+    if (existingFlight) return existingFlight;
+
+    const workPromise = (async () => {
+      const diskHit = await readFromDisk(key, url);
+      if (diskHit) {
+        setMemory(key, diskHit);
+        return diskHit;
+      }
+
+      const raw = await Promise.resolve(fetcher(url));
+      const normalized = normalizeFetchedResponse(raw);
+      if (isCacheableResponse(normalized)) {
+        setMemory(key, normalized);
+        await writeToDisk(key, url, normalized);
+      }
+      return normalized;
+    })();
+
+    const managedPromise = workPromise.finally(() => {
+      if (inFlight.get(key) === managedPromise) {
+        inFlight.delete(key);
+      }
+    });
+    inFlight.set(key, managedPromise);
+    return managedPromise;
+  }
+
+  function getStats() {
+    return {
+      cacheDir,
+      memoryLimitBytes,
+      maxEntryBytes,
+      diskLimitBytes,
+      memoryBytes,
+      memoryEntries: memMap.size,
+      diskBytes,
+      diskEntries: diskIndex.size,
+      inFlightCount: inFlight.size,
+    };
+  }
+
+  return {
+    getOrFetch,
+    getStats,
+  };
+}
+
+module.exports = {
+  createCoverProxyCache,
+  DEFAULT_MEMORY_LIMIT_BYTES,
+  DEFAULT_MAX_ENTRY_BYTES,
+  DEFAULT_DISK_LIMIT_BYTES,
+};

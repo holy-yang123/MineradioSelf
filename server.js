@@ -132,6 +132,7 @@ const {
   readCuefieldFeedbackStats,
 } = require('./cuefield/feedback-log');
 const { planCuefieldTransitionFromCache } = require('./cuefield/mineradio-bridge');
+const { createCoverProxyCache } = require('./cover-proxy-cache');
 
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -168,6 +169,7 @@ const qishuiAudioDecryptor = new TrackDecryptor();
 const qishuiAudioDecryptCache = new Map();
 const QISHUI_AUDIO_DECRYPT_CACHE_MAX_BYTES = 96 * 1024 * 1024;
 let qishuiAudioDecryptCacheBytes = 0;
+const coverProxyCache = createCoverProxyCache();
 const UPDATE_FALLBACK_NOTES = [
   '本次下载入口已更换，请使用公告中的新网盘链接，并更新旧收藏。',
   '修复音乐接口的登录、账号识别与播放稳定性问题。',
@@ -6790,21 +6792,53 @@ const server = http.createServer(async (req, res) => {
         res.end('Invalid cover url');
         return;
       }
-      const resp = await fetch(coverUrl, { headers: { 'User-Agent': UA, 'Referer': 'https://music.163.com/' } });
-      const ct  = resp.headers.get('content-type') || 'image/jpeg';
-      const cl  = resp.headers.get('content-length');
+      const result = await coverProxyCache.getOrFetch(coverUrl, async (targetUrl) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12000);
+        try {
+          const resp = await fetch(targetUrl, {
+            headers: { 'User-Agent': UA, 'Referer': 'https://music.163.com/' },
+            signal: controller.signal,
+          });
+          const contentType = resp.headers.get('content-type') || '';
+          const contentLength = resp.headers.get('content-length');
+          const buffer = Buffer.from(await resp.arrayBuffer());
+          return {
+            status: resp.status,
+            contentType,
+            contentLength,
+            buffer,
+          };
+        } finally {
+          clearTimeout(timer);
+        }
+      });
+      const status = result.status || 200;
+      const ct = result.contentType || 'image/jpeg';
       const hdr = {
         'Content-Type': ct,
         'Access-Control-Allow-Origin': '*',
         'Cross-Origin-Resource-Policy': 'cross-origin',
         'Cache-Control': 'public, max-age=86400',
       };
-      if (cl) hdr['Content-Length'] = cl;
-      res.writeHead(resp.status, hdr);
-      const reader = resp.body.getReader();
-      while (true) { const c = await reader.read(); if (c.done) break; res.write(c.value); }
+      if (result.buffer && result.buffer.length > 0) {
+        hdr['Content-Length'] = String(result.buffer.length);
+      } else if (result.contentLength) {
+        hdr['Content-Length'] = result.contentLength;
+      }
+      res.writeHead(status, hdr);
+      if (status === 204 || status === 304) {
+        res.end();
+      } else {
+        res.end(result.buffer || Buffer.alloc(0));
+      }
+    } catch (err) {
+      console.error('[Cover]', err);
+      if (!res.headersSent) {
+        res.writeHead(err && err.name === 'AbortError' ? 504 : 500);
+      }
       res.end();
-    } catch (err) { console.error('[Cover]', err); res.writeHead(500); res.end(); }
+    }
     return;
   }
 
