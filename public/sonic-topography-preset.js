@@ -1031,6 +1031,13 @@
     return !!(fx && Number(fx.preset) === INDEX);
   }
 
+  function isTransitionIdle(fx) {
+    if (isActive(fx)) return false;
+    if (state.opacity >= 0.01) return false;
+    if (state.root && state.root.visible) return false;
+    return true;
+  }
+
   function pointerRipple(worldX, worldZ, strength) {
     addRipple(worldX, worldZ, strength || 1.2, false);
   }
@@ -1073,6 +1080,7 @@
   global.MineradioSonicTopography = {
     INDEX: INDEX,
     isActive: isActive,
+    isTransitionIdle: isTransitionIdle,
     update: update,
     clear: clearLayer,
     onPresetChange: onPresetChange,

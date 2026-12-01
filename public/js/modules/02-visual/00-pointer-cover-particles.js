@@ -1173,6 +1173,7 @@ function backgroundStarRiverTargetAlpha() {
 function updateBackgroundStarRiverState(dt, immediate) {
   if (!backgroundStarRiverParticles || !backgroundStarRiverUniforms) return;
   var target = backgroundStarRiverTargetAlpha();
+  if (!immediate && target === 0 && !backgroundStarRiverParticles.visible) return;
   if (immediate) {
     backgroundStarRiverUniforms.uAlpha.value = target;
   } else {

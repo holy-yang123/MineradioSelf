@@ -84,6 +84,14 @@
     return !!(fx && Number(fx.preset) === INDEX);
   }
 
+  function isTransitionIdle(fx) {
+    if (isActive(fx || global.fx)) return false;
+    if (state.active) return false;
+    if (state.layer) return false;
+    if (state.opacity > 0.01) return false;
+    return true;
+  }
+
   function currentSong() {
     if (Array.isArray(global.playQueue) && global.currentIdx >= 0 && global.currentIdx < global.playQueue.length) return global.playQueue[global.currentIdx];
     if (Array.isArray(global.playlist) && global.currentIdx >= 0 && global.currentIdx < global.playlist.length) return global.playlist[global.currentIdx];
@@ -810,6 +818,7 @@
   global.MineradioSonicWorkshop = {
     INDEX: INDEX,
     isActive: isActive,
+    isTransitionIdle: isTransitionIdle,
     update: update,
     clear: clear,
     pushProperties: function (force) { pushProperties(force === true); },

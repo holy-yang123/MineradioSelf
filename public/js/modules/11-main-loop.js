@@ -293,6 +293,35 @@ function targetMainDesktopOverlayFps(now) {
   }
   return 6;
 }
+var cachedThumbCoverEl = null;
+var lastThumbScale = NaN;
+var lastThumbCoverTrackIdx = -1;
+function resetThumbCoverScaleCache() {
+  cachedThumbCoverEl = null;
+  lastThumbScale = NaN;
+}
+function updateThumbCoverScaleCached(scale, force) {
+  if (!isFinite(scale)) return false;
+  if (!cachedThumbCoverEl || cachedThumbCoverEl.isConnected === false) {
+    cachedThumbCoverEl = (typeof document !== 'undefined' && document && document.getElementById)
+      ? document.getElementById('thumb-cover')
+      : null;
+    lastThumbScale = NaN;
+  }
+  if (!cachedThumbCoverEl) return false;
+  if (!force && isFinite(lastThumbScale) && Math.abs(scale - lastThumbScale) <= 0.002 + 1e-9) {
+    return false;
+  }
+  lastThumbScale = scale;
+  cachedThumbCoverEl.style.transform = 'scale(' + scale + ')';
+  return true;
+}
+function shouldUpdateVisualPresetModule(mod, currentFx) {
+  if (!mod || typeof mod.update !== 'function') return false;
+  if (typeof mod.isActive === 'function' && mod.isActive(currentFx)) return true;
+  if (typeof mod.isTransitionIdle === 'function') return !mod.isTransitionIdle(currentFx);
+  return false;
+}
 function animate() {
   mainLoopAnimationRequested = false;
   scheduleNextMainLoopFrame();
@@ -311,9 +340,10 @@ function animate() {
   sampleRenderPerf(now, dt);
   uniforms.uTime.value += dt;
   if (isMainSceneCoveredBySplash()) {
-    var splashWorkshopActive = window.MineradioSonicWorkshop && MineradioSonicWorkshop.isActive(fx);
-    if (window.MineradioSonicWorkshop) {
-      MineradioSonicWorkshop.update(dt, {
+    var splashWorkshop = window.MineradioSonicWorkshop;
+    var splashWorkshopActive = !!(splashWorkshop && splashWorkshop.isActive(fx));
+    if (shouldUpdateVisualPresetModule(splashWorkshop, fx)) {
+      splashWorkshop.update(dt, {
         scene: scene,
         fx: fx,
         time: uniforms.uTime.value,
@@ -657,8 +687,9 @@ function animate() {
   if (skullStepDt > 0) updateSkullParticleLayer(skullStepDt);
   if (perfProbe && perfProbe.markSince) perfProbe.markSince('visual.skull-particles', skullPerfStart);
   var sonicPerfStart = performance.now();
-  if (window.MineradioSonicTopography) {
-    MineradioSonicTopography.update(dt, {
+  var sonicTopography = window.MineradioSonicTopography;
+  if (shouldUpdateVisualPresetModule(sonicTopography, fx)) {
+    sonicTopography.update(dt, {
       scene: scene,
       fx: fx,
       time: uniforms.uTime.value,
@@ -671,8 +702,9 @@ function animate() {
   }
   if (perfProbe && perfProbe.markSince) perfProbe.markSince('visual.sonic-topography', sonicPerfStart);
   var sonicWorkshopPerfStart = performance.now();
-  if (window.MineradioSonicWorkshop) {
-    MineradioSonicWorkshop.update(dt, {
+  var sonicWorkshopMain = window.MineradioSonicWorkshop;
+  if (shouldUpdateVisualPresetModule(sonicWorkshopMain, fx)) {
+    sonicWorkshopMain.update(dt, {
       scene: scene,
       fx: fx,
       time: uniforms.uTime.value,
@@ -691,9 +723,13 @@ function animate() {
 
   // 缩略图脉动
   if (currentIdx >= 0) {
+    var forceThumbScale = currentIdx !== lastThumbCoverTrackIdx;
+    lastThumbCoverTrackIdx = currentIdx;
     var s = 1 + bass * 0.08;
-    var thumbCoverEl = document.getElementById('thumb-cover');
-    if (thumbCoverEl) thumbCoverEl.style.transform = 'scale(' + s + ')';
+    updateThumbCoverScaleCached(s, forceThumbScale);
+  } else {
+    lastThumbCoverTrackIdx = -1;
+    resetThumbCoverScaleCache();
   }
 
   var rendererPerfStart = performance.now();
