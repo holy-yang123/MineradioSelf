@@ -2,10 +2,12 @@ var desktopOverlayPushState = {
   lyricsAt: 0,
   wallpaperAt: 0,
   lastLyricsKey: '',
+  lastLyricsStaticKey: '',
   lastLyricsBeatKey: '',
   lastLyricsCustomFontId: '',
   lastWallpaperKey: ''
 };
+var desktopOverlayTimer = 0;
 var desktopWallpaperRuntimeState = {
   supported: true,
   active: false,
@@ -1000,7 +1002,7 @@ function desktopLyricsActiveBeatMap() {
     map: useDj ? currentDjBeatMap : currentBeatMap
   };
 }
-function desktopLyricsBeatMapPayload(force) {
+function desktopLyricsBeatMapMeta() {
   var selected = desktopLyricsActiveBeatMap();
   var map = selected && selected.map;
   var source = selected && selected.source || 'mr';
@@ -1011,10 +1013,13 @@ function desktopLyricsBeatMapPayload(force) {
   var key = map
     ? [source, map.analyzedAt || 0, cameraCount, pulseCount, Math.round(duration * 10), Math.round(partialUntil * 10), map.tempoSource || 'local'].join('|')
     : 'none';
-  var shouldSendMap = !!force || key !== desktopOverlayPushState.lastLyricsBeatKey;
-  desktopOverlayPushState.lastLyricsBeatKey = key;
-  var payload = { beatMapKey: key };
-  if (shouldSendMap) payload.beatMap = map ? packLocalBeatMap(map) : null;
+  return { key: key, map: map };
+}
+function desktopLyricsBeatMapPayload(force) {
+  var meta = desktopLyricsBeatMapMeta();
+  var shouldSendMap = !!force || meta.key !== desktopOverlayPushState.lastLyricsBeatKey;
+  var payload = { beatMapKey: meta.key };
+  if (shouldSendMap) payload.beatMap = meta.map ? packLocalBeatMap(meta.map) : null;
   return payload;
 }
 function notifyDesktopLyricsBeatMapReady() {
@@ -1042,18 +1047,9 @@ function desktopLyricsCustomFontPayload(includeDataUrl) {
   if (includeDataUrl !== false) payload.dataUrl = font.dataUrl;
   return payload;
 }
-function desktopLyricsPayload(forceBeatMap, includeCustomFontData) {
-  var meta = currentDesktopSongMeta();
-  var lyric = currentDesktopLyricSnapshot();
-  var beatPayload = desktopLyricsBeatMapPayload(!!forceBeatMap);
-  var payload = {
+function desktopLyricsStyleSnapshot() {
+  return {
     enabled: !!fx.desktopLyrics && !isDevelopmentLockedFx('desktopLyrics'),
-    text: lyric.text,
-    progress: lyric.progress,
-    progressSpan: lyric.progressSpan,
-    title: meta.title,
-    artist: meta.artist,
-    playing: !!playing,
     size: clampRange(Number(fx.desktopLyricsSize) || fxDefaults.desktopLyricsSize, 0.72, 1.55),
     opacity: clampRange(fx.desktopLyricsOpacity == null ? fxDefaults.desktopLyricsOpacity : Number(fx.desktopLyricsOpacity), 0.28, 1),
     y: clampRange(fx.desktopLyricsY == null ? fxDefaults.desktopLyricsY : Number(fx.desktopLyricsY), 0.08, 0.92),
@@ -1063,17 +1059,30 @@ function desktopLyricsPayload(forceBeatMap, includeCustomFontData) {
     highlightFollow: fx.desktopLyricsHighlight === true,
     frameRate: normalizeDesktopLyricsFps(fx.desktopLyricsFps),
     fontFamily: lyricFontStackForKey(fx.lyricFont),
-    customFont: desktopLyricsCustomFontPayload(includeCustomFontData),
     fontWeight: lyricFontWeightValue(),
     letterSpacing: clampRange(Number(fx.lyricLetterSpacing) || 0, -0.04, 0.18),
     lineHeight: lyricLineHeightFactor(),
     lyricScale: clampRange(Number(fx.lyricScale) || 1, 0.35, 1.65),
-    feather: lyricsHasNativeKaraoke ? 0.030 : 0.055,
+    feather: lyricsHasNativeKaraoke ? 0.030 : 0.055
+  };
+}
+function desktopLyricsPayload(forceBeatMap, includeCustomFontData) {
+  var meta = currentDesktopSongMeta();
+  var lyric = currentDesktopLyricSnapshot();
+  var beatPayload = desktopLyricsBeatMapPayload(!!forceBeatMap);
+  var payload = Object.assign(desktopLyricsStyleSnapshot(), {
+    text: lyric.text,
+    progress: lyric.progress,
+    progressSpan: lyric.progressSpan,
+    title: meta.title,
+    artist: meta.artist,
+    playing: !!playing,
+    customFont: desktopLyricsCustomFontPayload(includeCustomFontData),
     motion: desktopLyricsMotionPayload(),
     playback: desktopLyricsPlaybackPayload(),
     beatMapKey: beatPayload.beatMapKey,
     colors: desktopOverlayColors()
-  };
+  });
   if (Object.prototype.hasOwnProperty.call(beatPayload, 'beatMap')) payload.beatMap = beatPayload.beatMap;
   return payload;
 }
@@ -1313,6 +1322,7 @@ function applyDesktopWallpaperRuntimeStatus(payload) {
     fx.wallpaperMode = nextEnabled;
     updateFxInputs();
   }
+  syncDesktopOverlayScheduler();
   if (desktopWindowState && typeof desktopWindowState === 'object') {
     desktopWindowState.isDesktopEmbedded = nextEnabled;
     desktopWindowState.isDesktopInteractive = nextEnabled && status.interactive === true;
@@ -1361,37 +1371,133 @@ function initDesktopWallpaperRuntimeBridge(api) {
     }).then(applyDesktopWallpaperRuntimeStatus).catch(function () { });
   }
 }
+function shouldPushDesktopLyricsDynamicTick(fxState) {
+  return !!(fxState && (fxState.desktopLyricsHighlight || fxState.desktopLyricsCinema));
+}
+function desktopLyricsDeltaPayload(enabled, lyric, motion, beatPayload) {
+  var payload = {
+    enabled: !!enabled,
+    text: lyric.text,
+    progress: lyric.progress,
+    progressSpan: lyric.progressSpan,
+    playing: !!playing,
+    motion: motion,
+    playback: desktopLyricsPlaybackPayload(),
+    beatMapKey: beatPayload.beatMapKey
+  };
+  if (Object.prototype.hasOwnProperty.call(beatPayload, 'beatMap')) payload.beatMap = beatPayload.beatMap;
+  return payload;
+}
+function desktopLyricsStateKeys(snapshot) {
+  var colors = snapshot.colors || {};
+  var motion = snapshot.motion || {};
+  var staticKey = [
+    snapshot.enabled,
+    snapshot.text,
+    Math.round((snapshot.progressSpan || 0) * 100),
+    snapshot.title,
+    snapshot.artist,
+    snapshot.playing,
+    snapshot.size,
+    snapshot.opacity,
+    snapshot.y,
+    snapshot.clickThrough,
+    snapshot.lyricGlowParticles,
+    snapshot.cinema,
+    snapshot.highlightFollow,
+    snapshot.frameRate,
+    snapshot.fontFamily,
+    snapshot.customFontId,
+    snapshot.fontWeight,
+    snapshot.letterSpacing,
+    snapshot.lineHeight,
+    snapshot.lyricScale,
+    snapshot.feather,
+    snapshot.beatMapKey,
+    colors.primary,
+    colors.secondary,
+    colors.highlight,
+    colors.glow,
+    motion.lyricGlow,
+    motion.lyricGlowBeat,
+    Math.round((motion.lyricGlowStrength || 0) * 100)
+  ].join('|');
+  var dynamicKey = staticKey + '|' + [
+    Math.round(snapshot.progress * 1000),
+    Math.round((motion.highBloom || 0) * 100),
+    Math.round((motion.beatGlow || 0) * 100),
+    Math.round((motion.beatPulse || 0) * 100),
+    Math.round((motion.bass || 0) * 100)
+  ].join('|');
+  return { staticKey: staticKey, dynamicKey: dynamicKey };
+}
 function pushDesktopLyricsState(force) {
   var api = getDesktopWindowApi();
   if (!api || typeof api.updateDesktopLyrics !== 'function') return;
   var now = performance.now();
   if (!force && now - desktopOverlayPushState.lyricsAt < desktopLyricsPushInterval()) return;
+  var style = desktopLyricsStyleSnapshot();
+  var meta = currentDesktopSongMeta();
+  var lyric = currentDesktopLyricSnapshot();
+  var colors = desktopOverlayColors();
+  var motion = desktopLyricsMotionPayload();
   var currentCustomFontId = desktopLyricsCurrentCustomFontId();
+  var beatMeta = desktopLyricsBeatMapMeta();
+  var keys = desktopLyricsStateKeys(Object.assign({}, style, {
+    text: lyric.text,
+    progress: lyric.progress,
+    progressSpan: lyric.progressSpan,
+    title: meta.title,
+    artist: meta.artist,
+    playing: !!playing,
+    customFontId: currentCustomFontId,
+    beatMapKey: beatMeta.key,
+    colors: colors,
+    motion: motion
+  }));
+  var staticChanged = keys.staticKey !== desktopOverlayPushState.lastLyricsStaticKey;
+  var dynamicEnabled = shouldPushDesktopLyricsDynamicTick(typeof fx !== 'undefined' ? fx : null);
+  if (!force) {
+    if (!staticChanged && !dynamicEnabled) return;
+    if (keys.dynamicKey === desktopOverlayPushState.lastLyricsKey) return;
+  }
   var includeCustomFontData = !!currentCustomFontId && currentCustomFontId !== desktopOverlayPushState.lastLyricsCustomFontId;
-  var payload = desktopLyricsPayload(!!force, includeCustomFontData);
-  var colors = payload.colors || {};
-  var motion = payload.motion || {};
-  var payloadCustomFontId = payload.customFont ? payload.customFont.id : '';
-  var key = payload.enabled + '|' + payload.text + '|' + Math.round(payload.progress * 1000) + '|' + Math.round((payload.progressSpan || 0) * 100) + '|' + payload.playing + '|' + payload.size + '|' + payload.opacity + '|' + payload.y + '|' + payload.clickThrough + '|' + payload.cinema + '|' + payload.highlightFollow + '|' + payload.frameRate + '|' + payload.fontFamily + '|' + payloadCustomFontId + '|' + payload.fontWeight + '|' + payload.letterSpacing + '|' + payload.lineHeight + '|' + payload.lyricScale + '|' + payload.feather + '|' + payload.beatMapKey + '|' + colors.primary + '|' + colors.secondary + '|' + colors.highlight + '|' + colors.glow + '|' + motion.lyricGlow + '|' + motion.lyricGlowBeat + '|' + Math.round((motion.lyricGlowStrength || 0) * 100) + '|' + Math.round((motion.highBloom || 0) * 100) + '|' + Math.round((motion.beatGlow || 0) * 100) + '|' + Math.round((motion.beatPulse || 0) * 100) + '|' + Math.round((motion.bass || 0) * 100);
-  if (!force && key === desktopOverlayPushState.lastLyricsKey && now - desktopOverlayPushState.lyricsAt < 900) return;
+  var sendDeltaOnly = !force && !staticChanged && dynamicEnabled;
+  var payload;
+  if (sendDeltaOnly) {
+    payload = desktopLyricsDeltaPayload(style.enabled, lyric, motion, { beatMapKey: beatMeta.key });
+  } else {
+    payload = desktopLyricsPayload(!!force, includeCustomFontData);
+    if (!includeCustomFontData) {
+      if (!currentCustomFontId && desktopOverlayPushState.lastLyricsCustomFontId) payload.customFont = null;
+      else delete payload.customFont;
+    }
+  }
   desktopOverlayPushState.lyricsAt = now;
-  desktopOverlayPushState.lastLyricsKey = key;
-  desktopOverlayPushState.lastLyricsCustomFontId = payloadCustomFontId;
+  desktopOverlayPushState.lastLyricsStaticKey = keys.staticKey;
+  desktopOverlayPushState.lastLyricsKey = keys.dynamicKey;
+  desktopOverlayPushState.lastLyricsBeatKey = payload.beatMapKey;
+  if (!sendDeltaOnly) desktopOverlayPushState.lastLyricsCustomFontId = currentCustomFontId;
   api.updateDesktopLyrics(payload).catch(function (e) { console.warn('desktop lyrics update failed:', e); });
 }
 function applyDesktopLyricsState(force) {
   var api = getDesktopWindowApi();
-  if (!api) return;
+  if (!api) {
+    syncDesktopOverlayScheduler();
+    return;
+  }
   normalizeDevelopmentLockedFxState();
   var payload = desktopLyricsPayload(true, true);
   var payloadCustomFontId = payload.customFont ? payload.customFont.id : '';
   if (typeof api.setDesktopLyricsEnabled === 'function') {
     desktopOverlayPushState.lastLyricsCustomFontId = payloadCustomFontId;
+    desktopOverlayPushState.lastLyricsBeatKey = payload.beatMapKey || '';
     api.setDesktopLyricsEnabled(!!payload.enabled, payload).catch(function (e) { console.warn('desktop lyrics state failed:', e); });
   } else {
     desktopOverlayPushState.lastLyricsCustomFontId = '';
   }
-  pushDesktopLyricsState(!!force);
+  syncDesktopOverlayScheduler();
+  if (payload.enabled || force) pushDesktopLyricsState(!!force);
 }
 function pushWallpaperState(force) {
   var api = getDesktopWindowApi();
@@ -1407,16 +1513,21 @@ function applyWallpaperModeState(force) {
   if (!api) {
     fx.wallpaperMode = false;
     updateFxInputs();
+    syncDesktopOverlayScheduler();
     return Promise.resolve({ ok: false, enabled: false, error: 'WALLPAPER_DESKTOP_API_UNAVAILABLE' });
   }
   normalizeDevelopmentLockedFxState();
   var payload = wallpaperPayload();
-  if (typeof api.setWallpaperMode !== 'function') return Promise.resolve({ ok: false, enabled: false, error: 'WALLPAPER_DESKTOP_API_UNAVAILABLE' });
+  if (typeof api.setWallpaperMode !== 'function') {
+    syncDesktopOverlayScheduler();
+    return Promise.resolve({ ok: false, enabled: false, error: 'WALLPAPER_DESKTOP_API_UNAVAILABLE' });
+  }
   var operation = ++desktopWallpaperRendererOperation;
   if (payload.enabled) {
     desktopWallpaperRuntimeState = Object.assign({}, desktopWallpaperRuntimeState, { attaching: true, enabled: true, lastError: '' });
     updateDesktopWallpaperRuntimeControls(desktopWallpaperRuntimeState);
   }
+  syncDesktopOverlayScheduler();
   return Promise.resolve().then(function () {
     return api.setWallpaperMode(!!payload.enabled, payload);
   }).then(function (result) {
@@ -1432,6 +1543,7 @@ function applyWallpaperModeState(force) {
       fx.wallpaperMode = result.enabled === true || failedStatus.enabled === true || failedStatus.active === true;
       updateFxInputs();
     }
+    syncDesktopOverlayScheduler();
     return result;
   }).catch(function (error) {
     if (operation !== desktopWallpaperRendererOperation) return { ok: false, enabled: false, rendererStale: true, error: String(error && error.message || error) };
@@ -1439,16 +1551,31 @@ function applyWallpaperModeState(force) {
     desktopWallpaperRuntimeState = Object.assign({}, desktopWallpaperRuntimeState, { active: false, enabled: false, attaching: false, lastError: String(error && error.message || error) });
     updateFxInputs();
     updateDesktopWallpaperRuntimeControls(desktopWallpaperRuntimeState);
+    syncDesktopOverlayScheduler();
     return { ok: false, enabled: false, error: desktopWallpaperRuntimeState.lastError };
   });
 }
 function syncDesktopOverlayState() {
   if (fx.desktopLyrics) pushDesktopLyricsState(false);
 }
-setInterval(function () {
-  if (fx && fx.desktopLyrics) syncDesktopOverlayState();
-  if (fx && fx.wallpaperMode) ensureDesktopWallpaperFunctionalUi('health-watch');
-}, 320);
+function syncDesktopOverlayScheduler() {
+  var shouldRun = !!(typeof fx !== 'undefined' && fx && (fx.desktopLyrics || fx.wallpaperMode));
+  if (shouldRun) {
+    if (!desktopOverlayTimer) {
+      desktopOverlayTimer = setInterval(function () {
+        if (typeof fx !== 'undefined' && fx && fx.desktopLyrics) syncDesktopOverlayState();
+        if (typeof fx !== 'undefined' && fx && fx.wallpaperMode) ensureDesktopWallpaperFunctionalUi('health-watch');
+      }, 320);
+    }
+    return true;
+  }
+  if (desktopOverlayTimer) {
+    clearInterval(desktopOverlayTimer);
+    desktopOverlayTimer = 0;
+  }
+  return false;
+}
+if (typeof fx !== 'undefined') syncDesktopOverlayScheduler();
 
 // 全屏
 var desktopFullscreenActive = false;
@@ -1610,6 +1737,7 @@ function toggleFullscreen() {
       if (fx.desktopLyrics === enabled) return;
       fx.desktopLyrics = enabled;
       updateFxInputs();
+      syncDesktopOverlayScheduler();
       saveLyricLayout({ user: true, reason: 'desktopLyrics' });
       showToast(enabled ? '桌面歌词已开启' : '桌面歌词已关闭');
     });

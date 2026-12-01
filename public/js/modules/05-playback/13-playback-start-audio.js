@@ -90,6 +90,7 @@ function restartSingleRepeatMedia(media, token, index, reason) {
       playing = true;
       if (typeof setPlayIcon === 'function') setPlayIcon(true);
       if (typeof updatePlaybackProgressUi === 'function') updatePlaybackProgressUi();
+      if (typeof fx !== 'undefined' && fx && fx.desktopLyrics && typeof pushDesktopLyricsState === 'function') pushDesktopLyricsState(true);
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch(function () {
           if (playMode !== 'single' || token !== trackSwitchToken || index !== currentIdx || audio !== media) return;
@@ -1116,6 +1117,7 @@ async function playQueueAt(idx, opts) {
         startTrackLyricFetch();
         if (typeof scheduleTrackSwitchFallbackLyrics === 'function') scheduleTrackSwitchFallbackLyrics(song, token, 1500);
       }
+      if (typeof fx !== 'undefined' && fx && fx.desktopLyrics && typeof pushDesktopLyricsState === 'function') pushDesktopLyricsState(true);
     });
 
     markPlayPhase('cover-load');

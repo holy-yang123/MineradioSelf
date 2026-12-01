@@ -23,6 +23,7 @@ function syncPlaybackStateFromAudioEvent(reason) {
     if (typeof markStageLyricsPlaybackResume === 'function') markStageLyricsPlaybackResume(reason);
   }
   forcePlaybackControlsInteractive();
+  if (typeof fx !== 'undefined' && fx && fx.desktopLyrics && typeof pushDesktopLyricsState === 'function') pushDesktopLyricsState(true);
 }
 
 function isPlaybackRecursionError(err) {

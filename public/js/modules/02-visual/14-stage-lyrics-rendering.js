@@ -3123,6 +3123,7 @@ function tickLyricsParticles() {
         return;
       }
       showStageLine(introText);
+      if (typeof fx !== 'undefined' && fx && fx.desktopLyrics && typeof pushDesktopLyricsState === 'function') pushDesktopLyricsState(true);
       if (lyricsLines && lyricsLines.length) {
         requestStageLyricWarmup('intro-first-line', 140);
         scheduleStageLyricPrewarmForIndex(0, 'intro-first-line', 24);
@@ -3177,6 +3178,7 @@ function tickLyricsParticles() {
     }
     stageLyrics.currentIdx = newIdx;
     displayedNewLine = true;
+    if (typeof fx !== 'undefined' && fx && fx.desktopLyrics && typeof pushDesktopLyricsState === 'function') pushDesktopLyricsState(true);
   }
   if (stageLyrics.current) {
     var curLine = lyricsLines[newIdx] || { t: lyricT };

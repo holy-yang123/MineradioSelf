@@ -3819,6 +3819,39 @@ function positionDesktopLyricsWindow(payload = desktopLyricsState, options = {})
   }
 }
 
+function mergeDesktopLyricsState(currentState, payload, extra) {
+  const base = currentState && typeof currentState === 'object' ? currentState : {};
+  const patch = payload && typeof payload === 'object' ? payload : {};
+  const next = { ...base, ...patch };
+  if (base.colors || patch.colors) {
+    next.colors = { ...(base.colors || {}), ...(patch.colors || {}) };
+  }
+  if (base.motion || patch.motion) {
+    next.motion = { ...(base.motion || {}), ...(patch.motion || {}) };
+  }
+  if (base.playback || patch.playback) {
+    next.playback = { ...(base.playback || {}), ...(patch.playback || {}) };
+  }
+  if (!Object.prototype.hasOwnProperty.call(patch, 'customFont')) {
+    if (Object.prototype.hasOwnProperty.call(base, 'customFont')) {
+      next.customFont = base.customFont;
+    }
+  } else if (
+    patch.customFont
+    && typeof patch.customFont === 'object'
+    && !patch.customFont.dataUrl
+    && base.customFont
+    && base.customFont.id === patch.customFont.id
+    && base.customFont.dataUrl
+  ) {
+    next.customFont = { ...base.customFont, ...patch.customFont };
+  }
+  if (extra && typeof extra === 'object') {
+    Object.assign(next, extra);
+  }
+  return next;
+}
+
 function sendDesktopLyricsState() {
   if (!desktopLyricsWindow || desktopLyricsWindow.isDestroyed()) return;
   desktopLyricsWindow.webContents.send('mineradio-desktop-lyrics-state', desktopLyricsState);
@@ -3827,7 +3860,7 @@ function sendDesktopLyricsState() {
 function createDesktopLyricsWindow(payload = {}) {
   const previousY = desktopLyricsState.y;
   const previousOpacity = desktopLyricsState.opacity;
-  desktopLyricsState = { ...desktopLyricsState, ...payload, enabled: true };
+  desktopLyricsState = mergeDesktopLyricsState(desktopLyricsState, payload, { enabled: true });
   const hasY = Object.prototype.hasOwnProperty.call(payload || {}, 'y');
   const nextY = clampNumber(desktopLyricsState.y, 0.08, 0.92, 0.76);
   const yChanged = hasY && Number.isFinite(Number(previousY)) && Math.abs(nextY - clampNumber(previousY, 0.08, 0.92, 0.76)) > 0.001;
@@ -5008,7 +5041,7 @@ ipcMain.handle('mineradio-desktop-lyrics-set-enabled', async (_event, enabled, p
 
 ipcMain.handle('mineradio-desktop-lyrics-update', async (_event, payload) => {
   try {
-    const nextState = { ...desktopLyricsState, ...(payload || {}) };
+    const nextState = mergeDesktopLyricsState(desktopLyricsState, payload);
     if (nextState.enabled) {
       createDesktopLyricsWindow(payload || {});
     } else if (desktopLyricsWindow && !desktopLyricsWindow.isDestroyed()) {

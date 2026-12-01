@@ -194,6 +194,10 @@ function bindPlaybackProgressEvents(audioEl) {
   ['loadedmetadata', 'durationchange', 'timeupdate', 'seeked', 'play', 'pause', 'emptied'].forEach(function (name) {
     audioEl.addEventListener(name, updatePlaybackProgressUi);
   });
+  audioEl.addEventListener('seeked', function () {
+    if (audioEl !== audio) return;
+    if (typeof fx !== 'undefined' && fx && fx.desktopLyrics && typeof pushDesktopLyricsState === 'function') pushDesktopLyricsState(true);
+  });
   audioEl.addEventListener('timeupdate', function () {
     if (typeof tickCuefieldAutoMix === 'function') tickCuefieldAutoMix();
   });

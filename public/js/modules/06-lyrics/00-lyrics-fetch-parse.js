@@ -659,6 +659,7 @@ function renderLyrics(options) {
     scheduleStageLyricFullTrackWarmup(restoreWarmup ? 'track-ready-fast' : 'lyrics-ready-preload', restoreWarmup ? 120 : 24);
   }
   // v8: 歌词渲染由 stageLyrics 在每帧 tickLyricsParticles 里推动
+  if (typeof fx !== 'undefined' && fx && fx.desktopLyrics && typeof pushDesktopLyricsState === 'function') pushDesktopLyricsState(true);
 }
 function toggleLyricsPanel(force) {
   if (force === false) fx.particleLyrics = false;
