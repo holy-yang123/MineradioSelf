@@ -225,8 +225,7 @@ var coverResolutionReloadTimer = null;
 var currentCoverSource = null;
 var coverPickerCanvas = null;
 
-function buildCoverParticleGeometry(grid) {
-  grid = coverParticleGridForResolution(grid / 118);
+function createCoverGridGeometry(grid, syncGlobal) {
   var count = grid * grid;
   var nextGeo = new THREE.BufferGeometry();
   var nextPositions = new Float32Array(count * 3);
@@ -249,13 +248,31 @@ function buildCoverParticleGeometry(grid) {
   nextGeo.setAttribute('aRand', new THREE.BufferAttribute(nextRand, 1));
   nextGeo.userData.grid = grid;
   nextGeo.userData.count = count;
-  positions = nextPositions;
-  uvs = nextUvs;
-  aRand = nextRand;
+  if (syncGlobal) {
+    positions = nextPositions;
+    uvs = nextUvs;
+    aRand = nextRand;
+  }
   return nextGeo;
 }
 
+function buildCoverParticleGeometry(grid) {
+  grid = coverParticleGridForResolution(grid / 118);
+  return createCoverGridGeometry(grid, true);
+}
+
+/**
+ * Build a ~1/4 vertex-count sparse BufferGeometry for the bloom layer
+ * without mutating the main particle layer arrays.
+ */
+function buildCoverBloomGeometry(mainGrid) {
+  var baseGrid = Math.max(1, Number(mainGrid) || GRID_X || 118);
+  var bloomGrid = Math.max(45, Math.ceil(baseGrid * 0.5));
+  return createCoverGridGeometry(bloomGrid, false);
+}
+
 var geo = buildCoverParticleGeometry(GRID_X);
+var bloomGeo = buildCoverBloomGeometry(GRID_X);
 
 function applyCoverParticleResolution(value, opts) {
   opts = opts || {};
@@ -263,13 +280,19 @@ function applyCoverParticleResolution(value, opts) {
   var grid = coverParticleGridForResolution(fx.coverResolution);
   if (grid === GRID_X && geo && geo.userData && geo.userData.grid === grid) return;
   var oldGeo = geo;
+  var oldBloomGeo = bloomParticles ? bloomParticles.geometry : bloomGeo;
   var nextGeo = buildCoverParticleGeometry(grid);
+  var nextBloomGeo = buildCoverBloomGeometry(grid);
   geo = nextGeo;
+  bloomGeo = nextBloomGeo;
   GRID_X = GRID_Y = grid;
   PCOUNT = grid * grid;
   if (particles) particles.geometry = nextGeo;
-  if (bloomParticles) bloomParticles.geometry = nextGeo;
+  if (bloomParticles) bloomParticles.geometry = nextBloomGeo;
   if (oldGeo && oldGeo !== nextGeo) oldGeo.dispose();
+  if (oldBloomGeo && oldBloomGeo !== nextBloomGeo && oldBloomGeo !== oldGeo && oldBloomGeo !== nextGeo) {
+    oldBloomGeo.dispose();
+  }
   uniforms.uBurstAmt.value = Math.max(uniforms.uBurstAmt.value, 0.18);
   if (opts.reload !== false) scheduleCoverResolutionReload();
 }
@@ -371,9 +394,9 @@ var uniforms = {
 installRenderPowerHooks();
 applyRendererPowerMode();
 
-// ----- 顶点 Shader -----
+// ----- 顶点 Shader (按预设家族分组按需构建/缓存) -----
 //   v7.1: 律动幅度 ×2.5, Tunnel 自旋, 虚空预设, 切歌颜色渐变
-var vs = `
+var PARTICLE_VS_HEADER = `
 precision highp float;
 uniform float uTime, uBass, uMid, uTreble, uBeat, uEnergy, uBurstAmt;
 uniform float uPreset, uIntensity, uDepth, uPointScale, uSpeed, uTwist;
@@ -501,7 +524,10 @@ aUv.y
 
   // 律动强度的真实倍数 (放大 intensity 滑块的影响)
   float K = uIntensity * 1.6;   // 滑块 1.0 → K=1.6, 滑块 1.6 → K=2.56
+`;
 
+var PARTICLE_VS_GROUPS = {
+  classic: `
   // ====================================================
   //  Preset 0: SILK — 丝绸 (xy 平面, z 涟漪)
   //  v7.1: 全部位移 ×2.5
@@ -644,14 +670,34 @@ if (coverMask > 0.02) {
   pos.z = groove * 0.010 * grooveGuard + border * 0.024 * depthGuard + bassDrive * vinylN * 0.016 * K * beatGuard + tick * highDrive * 0.010 * grooveGuard;
   maxRippleAmp = max(maxRippleAmp, border * 0.32 + outerRim * 0.12 + bassDrive * vinylN * 0.11 * beatGuard + tick * highDrive * 0.10 * grooveGuard + uBeat * vinylN * 0.08 * beatGuard);
 }
+  } else {
+pos = position;
+vAlpha = 0.0;
   }
 
+  // ====================================================
+  //  鼠标交互 (仅 SILK)
+  // ====================================================
+  if (uMouseActive > 0.5 && uPreset < 0.5) {
+float mdx = pos.x - uMouseXY.x;
+float mdy = pos.y - uMouseXY.y;
+float md = sqrt(mdx*mdx + mdy*mdy);
+if (md < 1.0) {
+  float push = (1.0 - md) * (1.0 - md);
+  pos.z += push * 0.55;
+}
+  }
+`,
+  ambient: `
   // ====================================================
   //  Preset 5: WALLPAPER PULSE
   //  Layered music-particle wallpaper: aurora ribbons, depth sparks,
   //  and cover-colored audio flow.
   // ====================================================
-  else if (uPreset < 8.5) {
+  if (uPreset >= 8.5) {
+pos = position;
+vAlpha = 0.0;
+  } else if (uPreset < 8.5) {
 float bassGlow = smoothstep(0.07, 0.78, uBass) * 0.34 + uBeat * 0.014;
 float midGlow = smoothstep(0.07, 0.62, uMid) * 0.42;
 float highGlow = smoothstep(0.04, 0.46, uTreble) * 0.46;
@@ -721,11 +767,12 @@ if (transition > 0.001) {
   maxRippleAmp = max(maxRippleAmp, bloom * 0.10);
 }
   }
-
+`,
+  authored: `
   // ====================================================
   //  Preset 9: ECLIPSE HALO — obsidian orbital reliquary
   // ====================================================
-  else if (uPreset < 9.5) {
+  if (uPreset < 9.5) {
 float ringIndex = floor(aUv.y * 8.0);
 float ringLocal = fract(aUv.y * 8.0);
 float ringN = (ringIndex + 0.5) / 8.0;
@@ -846,20 +893,10 @@ float filament = pow(0.5 + 0.5 * sin(bloomTheta * 18.0 + bloomR * 19.0 - t * 0.2
 vAlpha = (0.16 + petalWave * 0.31 + filament * 0.26 + luminousEdge * 0.30) * smoothstep(0.01, 0.10, bloomR);
 maxRippleAmp = max(maxRippleAmp, petalWave * bloomDrive * 0.18 + filament * uTreble * 0.17 + luminousEdge * uMid * 0.09);
   }
+`
+};
 
-  // ====================================================
-  //  鼠标交互 (仅 SILK)
-  // ====================================================
-  if (uMouseActive > 0.5 && uPreset < 0.5) {
-float mdx = pos.x - uMouseXY.x;
-float mdy = pos.y - uMouseXY.y;
-float md = sqrt(mdx*mdx + mdy*mdy);
-if (md < 1.0) {
-  float push = (1.0 - md) * (1.0 - md);
-  pos.z += push * 0.55;
-}
-  }
-
+var PARTICLE_VS_SHARED_INTERACTION = `
   // ====================================================
   //  v8 手势遮挡 — uHandActive 是 0..1 平滑过渡, 大半径推开
   // ====================================================
@@ -890,6 +927,23 @@ pos.z += grip * (0.18 + uBass * 0.22 + gripWave * 0.10);
 vec2 jdir = vec2(cos(aRand * 6.2831), sin(aRand * 6.2831));
 pos.xy += jdir * uScatter * (0.05 + uTreble * 0.10);
   }
+`;
+
+var PARTICLE_VS_COLOR_COMMON = `
+  vSourceLum = dot(max(vColor, vec3(0.0)), vec3(0.299, 0.587, 0.114));
+  float blackParticleGuard = 1.0 - smoothstep(0.025, 0.115, vSourceLum);
+`;
+
+var PARTICLE_VS_COLOR_TINT = `
+  vColor = pow(max(vColor, vec3(0.0)), vec3(1.0 / max(0.35, uColorBoost)));
+  vColor = mix(vColor, vColor + vec3(0.20), edgeColorMix);
+  float tintLum = max(max(vColor.r, vColor.g), vColor.b);
+  vec3 tintedColor = uTintColor * max(0.24, tintLum * 1.12);
+  vColor = mix(vColor, tintedColor, clamp(uTintStrength, 0.0, 1.0) * (1.0 - blackParticleGuard));
+`;
+
+var PARTICLE_VS_GROUP_COLOR_AND_SIZE = {
+  classic: `
   if (uTwist > 0.001 && uPreset < 0.5) {
 float ta = uTwist * pos.z * 0.6;
 float cs = cos(ta), sn = sin(ta);
@@ -899,21 +953,12 @@ pos.xy = mat2(cs, -sn, sn, cs) * pos.xy;
   // 颜色
   float vinylHiResGuard = smoothstep(1.08, 1.55, uCoverRes) * step(3.5, uPreset) * (1.0 - step(4.5, uPreset));
   float edgeBoost = uEdgeEnabled * edgeVal * mix(1.0, 0.42, vinylHiResGuard);
-  vSourceLum = dot(max(vColor, vec3(0.0)), vec3(0.299, 0.587, 0.114));
-  float blackParticleGuard = 1.0 - smoothstep(0.025, 0.115, vSourceLum);
+` + PARTICLE_VS_COLOR_COMMON + `
   vEdgeBoost = edgeBoost * (uPreset > 3.5 ? 0.22 : 1.0) * (1.0 - blackParticleGuard);
-  vColor = pow(max(vColor, vec3(0.0)), vec3(1.0 / max(0.35, uColorBoost)));
   float edgeColorMix = edgeBoost * (uPreset > 3.5 ? 0.20 : 0.50) * (1.0 - blackParticleGuard);
-  vColor = mix(vColor, vColor + vec3(0.20), edgeColorMix);
-  float tintLum = max(max(vColor.r, vColor.g), vColor.b);
-  vec3 tintedColor = uTintColor * max(0.24, tintLum * 1.12);
-  vColor = mix(vColor, tintedColor, clamp(uTintStrength, 0.0, 1.0) * (1.0 - blackParticleGuard));
-
+` + PARTICLE_VS_COLOR_TINT + `
   vBright = 0.82 + maxRippleAmp * 0.55 + uBass * 0.10 + edgeBoost * 0.30 + uEnergy * 0.05 + uBurstAmt * 0.40;
-  if (uPreset > 4.5) {
-vBright = 0.94 + maxRippleAmp * 0.34 + uBass * 0.020 + uEnergy * 0.026 + uBurstAmt * 0.025;
-if (uPreset > 8.5) vBright = 0.86 + maxRippleAmp * 0.52 + uEnergy * 0.045 + uBeat * 0.055;
-  } else if (uPreset > 3.5) {
+  if (uPreset > 3.5) {
 vBright = 0.94 + maxRippleAmp * 0.64 + uBass * 0.08 + edgeBoost * 0.12 + uEnergy * 0.05 + uBeat * 0.16 + uBurstAmt * 0.16;
   }
   vRipple = clamp(maxRippleAmp * 1.5, 0.0, 1.0);
@@ -922,6 +967,28 @@ vBright = 0.94 + maxRippleAmp * 0.64 + uBass * 0.08 + edgeBoost * 0.12 + uEnergy
 float bgMul = mix(1.0, 0.55, uBgFade * (1.0 - fgMask));
 vBright *= bgMul;
   }
+`,
+  ambient: `
+  float edgeBoost = uEdgeEnabled * edgeVal;
+` + PARTICLE_VS_COLOR_COMMON + `
+  vEdgeBoost = edgeBoost * 0.22 * (1.0 - blackParticleGuard);
+  float edgeColorMix = edgeBoost * 0.20 * (1.0 - blackParticleGuard);
+` + PARTICLE_VS_COLOR_TINT + `
+  vBright = 0.94 + maxRippleAmp * 0.34 + uBass * 0.020 + uEnergy * 0.026 + uBurstAmt * 0.025;
+  vRipple = clamp(maxRippleAmp * 1.5, 0.0, 1.0);
+`,
+  authored: `
+  float edgeBoost = uEdgeEnabled * edgeVal;
+` + PARTICLE_VS_COLOR_COMMON + `
+  vEdgeBoost = edgeBoost * 0.22 * (1.0 - blackParticleGuard);
+  float edgeColorMix = edgeBoost * 0.20 * (1.0 - blackParticleGuard);
+` + PARTICLE_VS_COLOR_TINT + `
+  vBright = 0.86 + maxRippleAmp * 0.52 + uEnergy * 0.045 + uBeat * 0.055;
+  vRipple = clamp(maxRippleAmp * 1.5, 0.0, 1.0);
+`
+};
+
+var PARTICLE_VS_LOADING_AND_MV = `
   vBright += uGestureGrip * 0.22;
   float loadingMistSize = 1.0;
 
@@ -956,25 +1023,73 @@ loadingMistSize = 1.26 + mistBreath * 0.24 + abs(mistRibbon) * 0.14 + glowPick *
 
   vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
   float depthSize = 36.0 / max(0.5, -mvPos.z);
+`;
+
+var PARTICLE_VS_SIZE_GROUPS = {
+  classic: `
   float audioBoost = 1.0 + maxRippleAmp * 0.7 + edgeBoost * 0.55 + uBeat * 0.30 + uBurstAmt * 0.5;
   float sz = clamp(depthSize * audioBoost, 1.05, 4.95);
-  if (uPreset > 4.5) {
-float flowDrive = uBass * 0.070 + uMid * 0.046 + uTreble * 0.060 + uBurstAmt * 0.090 + uBeat * 0.055;
-sz = clamp(depthSize * (1.05 + flowDrive), 1.00, 5.45);
-if (uPreset > 8.5) {
-  float authoredDrive = uBass * 0.10 + uMid * 0.08 + uTreble * 0.12 + uBeat * 0.10;
-  sz = clamp(depthSize * (0.98 + authoredDrive), 1.00, 4.85);
-}
-  } else if (uPreset > 3.5) {
+  if (uPreset > 3.5) {
 float ringDrive = uBass * 0.30 + uMid * 0.18 + uTreble * 0.22 + uBeat * 0.30;
 sz = clamp(depthSize * (0.90 + ringDrive * 0.62), 1.05, 3.90);
   }
+`,
+  ambient: `
+  float flowDrive = uBass * 0.070 + uMid * 0.046 + uTreble * 0.060 + uBurstAmt * 0.090 + uBeat * 0.055;
+  float sz = clamp(depthSize * (1.05 + flowDrive), 1.00, 5.45);
+`,
+  authored: `
+  float authoredDrive = uBass * 0.10 + uMid * 0.08 + uTreble * 0.12 + uBeat * 0.10;
+  float sz = clamp(depthSize * (0.98 + authoredDrive), 1.00, 4.85);
+`
+};
+
+var PARTICLE_VS_FINAL_OUTPUT = `
   // 加载态下粒子稍大
   sz = mix(sz, sz * loadingMistSize, uLoading);
   gl_PointSize = sz * uPixel * uPointScale;
   gl_Position = projectionMatrix * mvPos;
 }
 `;
+
+/**
+ * Resolve a preset index (0..12) to its particle shader compilation group.
+ */
+function resolveParticlePresetGroup(presetIndex) {
+  var idx = Number(presetIndex);
+  if (!isFinite(idx) || idx < 5) return 'classic';
+  if (idx <= 8) return 'ambient';
+  return 'authored';
+}
+
+/**
+ * Assemble a minimal vertex shader containing only the preset branches for `group`.
+ */
+function buildParticleVertexShader(group) {
+  var safeGroup = group === 'ambient' || group === 'authored' ? group : 'classic';
+  return PARTICLE_VS_HEADER +
+    PARTICLE_VS_GROUPS[safeGroup] +
+    PARTICLE_VS_SHARED_INTERACTION +
+    PARTICLE_VS_GROUP_COLOR_AND_SIZE[safeGroup] +
+    PARTICLE_VS_LOADING_AND_MV +
+    PARTICLE_VS_SIZE_GROUPS[safeGroup] +
+    PARTICLE_VS_FINAL_OUTPUT;
+}
+
+/**
+ * Derive the bloom vertex shader with sparse-grid radius compensation and soft glow balance.
+ */
+function buildParticleBloomVertexShader(group) {
+  return buildParticleVertexShader(group)
+    .replace(
+      'uniform float uMouseActive, uPixel, uColorMixT, uLoading;',
+      'uniform float uMouseActive, uPixel, uColorMixT, uLoading, uBloomSize;'
+    )
+    .replace(
+      'gl_PointSize = sz * uPixel * uPointScale;',
+      'vBright = mix(vBright, vBright * 0.86 + 0.16, 0.42);\n  gl_PointSize = sz * uPixel * uPointScale * uBloomSize * 1.42;'
+    );
+}
 
 // ----- 片元 Shader -----
 var fs = `
@@ -1007,14 +1122,6 @@ void main(){
 }
 `;
 
-var material = new THREE.ShaderMaterial({
-  uniforms: uniforms, vertexShader: vs, fragmentShader: fs,
-  transparent: true, depthWrite: false, blending: THREE.NormalBlending,
-});
-
-var bloomVs = vs
-  .replace('uniform float uMouseActive, uPixel, uColorMixT, uLoading;', 'uniform float uMouseActive, uPixel, uColorMixT, uLoading, uBloomSize;')
-  .replace('gl_PointSize = sz * uPixel * uPointScale;', 'gl_PointSize = sz * uPixel * uPointScale * uBloomSize;');
 var bloomFs = `
 precision highp float;
 uniform sampler2D uDotTex;
@@ -1041,18 +1148,138 @@ void main(){
   gl_FragColor = vec4(col, soft * uAlpha * uBloomStrength * uParticleDim * pulse * 0.55 * vAlpha * bloomKeep);
 }
 `;
-var bloomMaterial = new THREE.ShaderMaterial({
-  uniforms: uniforms, vertexShader: bloomVs, fragmentShader: bloomFs,
-  transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending,
-});
-var bloomParticles = new THREE.Points(geo, bloomMaterial);
+
+var particleShaderGroupCache = {};
+var particleShaderPrewarmTimers = {};
+var currentParticleShaderGroup = resolveParticlePresetGroup(typeof fx !== 'undefined' && fx ? fx.preset : 0);
+var vs = '';
+var bloomVs = '';
+var material = null;
+var bloomMaterial = null;
+var bloomParticles = null;
+var particles = null;
+
+function ensureParticleShaderGroup(group) {
+  var safeGroup = group === 'ambient' || group === 'authored' ? group : 'classic';
+  if (particleShaderGroupCache[safeGroup]) return particleShaderGroupCache[safeGroup];
+  var groupVs = buildParticleVertexShader(safeGroup);
+  var groupBloomVs = buildParticleBloomVertexShader(safeGroup);
+  var mainMat = new THREE.ShaderMaterial({
+    uniforms: uniforms,
+    vertexShader: groupVs,
+    fragmentShader: fs,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending
+  });
+  var bloomMat = new THREE.ShaderMaterial({
+    uniforms: uniforms,
+    vertexShader: groupBloomVs,
+    fragmentShader: bloomFs,
+    transparent: true,
+    depthWrite: false,
+    depthTest: false,
+    blending: THREE.AdditiveBlending
+  });
+  particleShaderGroupCache[safeGroup] = {
+    group: safeGroup,
+    vs: groupVs,
+    bloomVs: groupBloomVs,
+    main: mainMat,
+    bloom: bloomMat,
+    compiled: false
+  };
+  return particleShaderGroupCache[safeGroup];
+}
+
+function compileParticleShaderGroup(entry) {
+  if (!entry || entry.compiled) return;
+  entry.compiled = true;
+  try {
+    if (typeof renderer !== 'undefined' && renderer && typeof renderer.compile === 'function' && typeof camera !== 'undefined' && camera && typeof THREE.Scene === 'function') {
+      var prewarmScene = new THREE.Scene();
+      var mainGeo = geo || new THREE.BufferGeometry();
+      var sparseGeo = bloomGeo || mainGeo;
+      prewarmScene.add(new THREE.Points(mainGeo, entry.main));
+      prewarmScene.add(new THREE.Points(sparseGeo, entry.bloom));
+      renderer.compile(prewarmScene, camera);
+    }
+  } catch (e) { }
+}
+
+/**
+ * Schedule asynchronous ShaderMaterial creation and WebGL precompilation for `group`.
+ */
+function prewarmParticleShaderGroup(group) {
+  var safeGroup = group === 'ambient' || group === 'authored' ? group : 'classic';
+  if (particleShaderGroupCache[safeGroup] && particleShaderGroupCache[safeGroup].compiled) return;
+  if (particleShaderPrewarmTimers[safeGroup]) return;
+  var run = function () {
+    particleShaderPrewarmTimers[safeGroup] = null;
+    var entry = ensureParticleShaderGroup(safeGroup);
+    compileParticleShaderGroup(entry);
+  };
+  if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+    particleShaderPrewarmTimers[safeGroup] = window.requestIdleCallback(run, { timeout: 600 });
+  } else if (typeof requestIdleCallback === 'function') {
+    particleShaderPrewarmTimers[safeGroup] = requestIdleCallback(run, { timeout: 600 });
+  } else {
+    particleShaderPrewarmTimers[safeGroup] = setTimeout(run, 16);
+  }
+}
+
+function applyParticlePresetShaderGroup(presetIndex) {
+  var targetGroup = resolveParticlePresetGroup(presetIndex);
+  var entry = ensureParticleShaderGroup(targetGroup);
+  if (currentParticleShaderGroup === targetGroup &&
+      material === entry.main &&
+      bloomMaterial === entry.bloom &&
+      (!particles || particles.material === entry.main) &&
+      (!bloomParticles || bloomParticles.material === entry.bloom)) {
+    return entry;
+  }
+  currentParticleShaderGroup = targetGroup;
+  vs = entry.vs;
+  bloomVs = entry.bloomVs;
+  material = entry.main;
+  bloomMaterial = entry.bloom;
+  if (particles) particles.material = entry.main;
+  if (bloomParticles) bloomParticles.material = entry.bloom;
+  return entry;
+}
+
+(function bindPresetUniformGroupSync() {
+  var presetUniform = uniforms.uPreset;
+  var presetVal = Number(presetUniform.value) || 0;
+  Object.defineProperty(presetUniform, 'value', {
+    enumerable: true,
+    configurable: true,
+    get: function () { return presetVal; },
+    set: function (nextVal) {
+      var numVal = Number(nextVal);
+      if (!isFinite(numVal)) numVal = 0;
+      presetVal = numVal;
+      applyParticlePresetShaderGroup(numVal);
+    }
+  });
+})();
+
+var initialPresetIdx = (typeof fx !== 'undefined' && fx && fx.preset != null) ? Number(fx.preset) : 0;
+if (!isFinite(initialPresetIdx)) initialPresetIdx = 0;
+var initialParticleEntry = applyParticlePresetShaderGroup(initialPresetIdx);
+uniforms.uPreset.value = initialPresetIdx;
+bloomParticles = new THREE.Points(bloomGeo, initialParticleEntry.bloom);
 bloomParticles.frustumCulled = false;
 bloomParticles.renderOrder = 0;
 scene.add(bloomParticles);
-var particles = new THREE.Points(geo, material);
+particles = new THREE.Points(geo, initialParticleEntry.main);
 particles.frustumCulled = false;
 particles.renderOrder = 1;
 scene.add(particles);
+
+['classic', 'ambient', 'authored'].forEach(function (groupName) {
+  if (groupName !== currentParticleShaderGroup) prewarmParticleShaderGroup(groupName);
+});
 
 var BACKGROUND_STAR_RIVER_COUNT = 1400;
 
