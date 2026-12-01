@@ -21,6 +21,7 @@ function syncPlaybackStateFromAudioEvent(reason) {
   if (reason === 'play' || reason === 'playing') {
     switchPlaybackVisualToEmily();
     if (typeof markStageLyricsPlaybackResume === 'function') markStageLyricsPlaybackResume(reason);
+    if (typeof wakeMainLoopFromIdle === 'function') wakeMainLoopFromIdle('audio-' + reason);
   }
   forcePlaybackControlsInteractive();
   if (typeof fx !== 'undefined' && fx && fx.desktopLyrics && typeof pushDesktopLyricsState === 'function') pushDesktopLyricsState(true);

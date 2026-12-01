@@ -17,17 +17,8 @@ function createMainLoopIdleContext(options = {}) {
   const clearedTimers = [];
   const windowListeners = new Map();
   const documentListeners = new Map();
-  const audioListeners = new Map();
 
-  const audioObj = options.audio === undefined
-    ? {
-        paused: options.audioPaused ?? true,
-        addEventListener: (type, fn) => {
-          if (!audioListeners.has(type)) audioListeners.set(type, []);
-          audioListeners.get(type).push(fn);
-        }
-      }
-    : options.audio;
+  const audioObj = options.audio === undefined ? null : options.audio;
 
   const windowObj = {
     innerWidth: 1280,
@@ -96,8 +87,9 @@ function createMainLoopIdleContext(options = {}) {
     currentIdx: 0,
     playing: Boolean(options.playing),
     audio: audioObj,
-    orbit: options.orbit || { centerLocked: false, rotating: false, recentering: false },
-    freeCamera: options.freeCamera || { active: false },
+    orbit: options.orbit || { centerLocked: false, rotating: false, recentering: false, focus: { active: false } },
+    freeCamera: options.freeCamera || { active: false, resetTween: null },
+    presetTransition: options.presetTransition || { active: false },
     runtimePowerState: options.runtimePowerState || { onBattery: false },
     renderPerfState: {
       mode: '',
@@ -153,9 +145,6 @@ function createMainLoopIdleContext(options = {}) {
     getClearedTimers: () => clearedTimers.slice(),
     emitWindow: (type, event = {}) => {
       for (const fn of (windowListeners.get(type) || [])) fn(event);
-    },
-    emitAudio: (type, event = {}) => {
-      for (const fn of (audioListeners.get(type) || [])) fn(event);
     }
   };
 }
@@ -271,7 +260,7 @@ test('never enters idle static power save while playing or during active interac
   const playingEnv = createMainLoopIdleContext({
     startNow: 1000,
     playing: true,
-    audioPaused: false,
+    audio: { paused: false },
     runtimePowerState: { onBattery: true }
   });
   assert.equal(playingEnv.ctx.isIdleStaticPowerSaveActive(50000), false);
@@ -283,12 +272,54 @@ test('never enters idle static power save while playing or during active interac
   });
   assert.equal(interactionEnv.ctx.isIdleStaticPowerSaveActive(50000), false);
 
-  const orbitEnv = createMainLoopIdleContext({
+  const orbitRotatingEnv = createMainLoopIdleContext({
     startNow: 1000,
-    orbit: { rotating: true, recentering: false },
+    orbit: { rotating: true, recentering: false, focus: { active: false } },
     runtimePowerState: { onBattery: true }
   });
-  assert.equal(orbitEnv.ctx.isIdleStaticPowerSaveActive(50000), false);
+  assert.equal(orbitRotatingEnv.ctx.isIdleStaticPowerSaveActive(50000), false);
+
+  const orbitRecenteringEnv = createMainLoopIdleContext({
+    startNow: 1000,
+    orbit: { rotating: false, recentering: true, focus: { active: false } },
+    runtimePowerState: { onBattery: true }
+  });
+  assert.equal(orbitRecenteringEnv.ctx.isIdleStaticPowerSaveActive(50000), false);
+
+  const orbitFocusEnv = createMainLoopIdleContext({
+    startNow: 1000,
+    orbit: { rotating: false, recentering: false, focus: { active: true } },
+    runtimePowerState: { onBattery: true }
+  });
+  assert.equal(orbitFocusEnv.ctx.isIdleStaticPowerSaveActive(50000), false);
+
+  const freeCamEnv = createMainLoopIdleContext({
+    startNow: 1000,
+    freeCamera: { active: true, resetTween: null },
+    runtimePowerState: { onBattery: true }
+  });
+  assert.equal(freeCamEnv.ctx.isIdleStaticPowerSaveActive(50000), false);
+
+  const freeCamResetEnv = createMainLoopIdleContext({
+    startNow: 1000,
+    freeCamera: { active: false, resetTween: {} },
+    runtimePowerState: { onBattery: true }
+  });
+  assert.equal(freeCamResetEnv.ctx.isIdleStaticPowerSaveActive(50000), false);
+
+  const presetTransitionEnv = createMainLoopIdleContext({
+    startNow: 1000,
+    presetTransition: { active: true },
+    runtimePowerState: { onBattery: true }
+  });
+  assert.equal(presetTransitionEnv.ctx.isIdleStaticPowerSaveActive(50000), false);
+
+  const progressDragEnv = createMainLoopIdleContext({
+    startNow: 1000,
+    progressDragActive: true,
+    runtimePowerState: { onBattery: true }
+  });
+  assert.equal(progressDragEnv.ctx.isIdleStaticPowerSaveActive(50000), false);
 
   const topoEnv = createMainLoopIdleContext({
     startNow: 1000,
@@ -296,6 +327,13 @@ test('never enters idle static power save while playing or during active interac
     runtimePowerState: { onBattery: true }
   });
   assert.equal(topoEnv.ctx.isIdleStaticPowerSaveActive(50000), false);
+
+  const workshopEnv = createMainLoopIdleContext({
+    startNow: 1000,
+    sonicWorkshop: { isTransitionIdle: () => false },
+    runtimePowerState: { onBattery: true }
+  });
+  assert.equal(workshopEnv.ctx.isIdleStaticPowerSaveActive(50000), false);
 
   const splashEnv = createMainLoopIdleContext({
     startNow: 1000,
@@ -312,38 +350,63 @@ test('never enters idle static power save while playing or during active interac
   assert.equal(deepBgEnv.ctx.isIdleStaticPowerSaveActive(50000), false);
 });
 
-test('enters 500ms low-frequency schedule on idle and wakes immediately to VSync on wakeMainLoopFromIdle', () => {
+test('enters 500ms low-frequency schedule on idle and wakes via DOM events and audio lifecycle after audio replacement', () => {
   const env = createMainLoopIdleContext({
     startNow: 1000,
     runtimePowerState: { onBattery: true }
   });
+  // Startup begins with audio === null
+  assert.equal(env.ctx.audio, null);
 
-  env.setNow(7500);
-  assert.equal(env.ctx.isIdleStaticPowerSaveActive(7500), true);
-  assert.equal(env.ctx.mainLoopBackgroundDelayMs(7500), 500);
+  // Load playback switch core into the same context to verify syncPlaybackStateFromAudioEvent wiring
+  env.ctx.setPlayIcon = () => {};
+  env.ctx.hideLoading = () => {};
+  env.ctx.switchPlaybackVisualToEmily = () => {};
+  env.ctx.markStageLyricsPlaybackResume = () => {};
+  env.ctx.forcePlaybackControlsInteractive = () => {};
+  vm.runInContext(read('public/js/modules/05-playback/12-playback-switch-core.js'), env.ctx, {
+    filename: '12-playback-switch-core.js'
+  });
 
-  env.ctx.scheduleNextMainLoopFrame();
-  const timers = env.getActiveTimers();
-  assert.equal(timers.length, 1);
-  assert.equal(timers[0].delay, 500);
-  assert.equal(env.getRafCount(), 0);
+  // Verify DOM/window wake hooks
+  let timeCursor = 7500;
+  for (const evtName of ['pointerdown', 'keydown', 'wheel', 'focus']) {
+    env.setNow(timeCursor);
+    assert.equal(env.ctx.isIdleStaticPowerSaveActive(timeCursor), true);
+    env.ctx.scheduleNextMainLoopFrame();
+    const timers = env.getActiveTimers();
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].delay, 500);
+    env.resetRafCount();
 
-  env.ctx.wakeMainLoopFromIdle('pointerdown');
-  assert.deepEqual(env.getClearedTimers(), [timers[0].id]);
-  assert.equal(env.getActiveTimers().length, 0);
-  assert.equal(env.getRafCount(), 1);
-  assert.equal(env.ctx.isIdleStaticPowerSaveActive(7500), false);
+    env.emitWindow(evtName);
+    assert.equal(env.getActiveTimers().length, 0, `${evtName} should clear idle timer`);
+    assert.equal(env.getRafCount(), 1, `${evtName} should request VSync rAF`);
+    assert.equal(env.ctx.isIdleStaticPowerSaveActive(timeCursor), false);
 
-  // Simulate the woken rAF frame executing animate() before the next idle period
-  vm.runInContext('mainLoopAnimationRequested = false;', env.ctx);
+    vm.runInContext('mainLoopAnimationRequested = false;', env.ctx);
+    timeCursor += 7000;
+  }
 
-  // Audio play event also wakes from idle
-  env.setNow(20000);
-  assert.equal(env.ctx.isIdleStaticPowerSaveActive(20000), true);
-  env.ctx.scheduleNextMainLoopFrame();
-  assert.equal(env.getActiveTimers().length, 1);
-  env.resetRafCount();
-  env.emitAudio('play');
-  assert.equal(env.getActiveTimers().length, 0);
-  assert.equal(env.getRafCount(), 1);
+  // Simulate creating/replacing global audio later at runtime and firing play/playing lifecycle events
+  for (const reason of ['play', 'playing']) {
+    env.setNow(timeCursor);
+    assert.equal(env.ctx.isIdleStaticPowerSaveActive(timeCursor), true);
+    env.ctx.scheduleNextMainLoopFrame();
+    assert.equal(env.getActiveTimers().length, 1);
+    env.resetRafCount();
+
+    env.ctx.audio = { src: 'track.mp3', paused: false, ended: false };
+    env.ctx.syncPlaybackStateFromAudioEvent(reason);
+
+    assert.equal(env.getActiveTimers().length, 0, `audio ${reason} should clear idle timer`);
+    assert.equal(env.getRafCount(), 1, `audio ${reason} should wake VSync rAF`);
+    assert.equal(env.ctx.isIdleStaticPowerSaveActive(timeCursor), false);
+
+    // Pause and advance to next idle window
+    env.ctx.audio.paused = true;
+    env.ctx.playing = false;
+    vm.runInContext('mainLoopAnimationRequested = false;', env.ctx);
+    timeCursor += 7000;
+  }
 });

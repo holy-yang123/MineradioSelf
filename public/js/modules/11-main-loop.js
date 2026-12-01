@@ -192,8 +192,9 @@ function isIdleStaticPowerSaveActive(now) {
   if (typeof isDeepBackgroundMode === 'function' && isDeepBackgroundMode()) return false;
   now = now || performance.now();
   if (mainLoopInteractionActive(now)) return false;
-  if (typeof orbit !== 'undefined' && orbit && (orbit.rotating || orbit.recentering)) return false;
-  if (typeof freeCamera !== 'undefined' && freeCamera && freeCamera.active) return false;
+  if (typeof orbit !== 'undefined' && orbit && (orbit.rotating || orbit.recentering || (orbit.focus && orbit.focus.active))) return false;
+  if (typeof freeCamera !== 'undefined' && freeCamera && (freeCamera.active || freeCamera.resetTween)) return false;
+  if (typeof presetTransition !== 'undefined' && presetTransition && presetTransition.active) return false;
   if (typeof isProgressDragPreviewActive === 'function' && isProgressDragPreviewActive()) return false;
   if (typeof isMainSceneCoveredBySplash === 'function' && isMainSceneCoveredBySplash()) return false;
   var topo = (typeof MineradioSonicTopography !== 'undefined' && MineradioSonicTopography)
@@ -274,10 +275,6 @@ window.addEventListener('focus', function () {
       wakeMainLoopFromIdle(evtName);
     }, passiveOpts);
   });
-  if (typeof audio !== 'undefined' && audio && typeof audio.addEventListener === 'function') {
-    audio.addEventListener('play', function () { wakeMainLoopFromIdle('audio-play'); });
-    audio.addEventListener('playing', function () { wakeMainLoopFromIdle('audio-playing'); });
-  }
 })();
 function mainLoopInteractionActive(now) {
   return (typeof isRenderInteractionActive === 'function') && isRenderInteractionActive(now);
