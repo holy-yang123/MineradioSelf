@@ -274,7 +274,9 @@ var USER_FX_SHARE_KEYS = [
   'coverBackdropAdapt',
   'gesturePlayerActions',
   'gestureHandOverlay',
-  'gestureSensitivity'
+  'gestureSensitivity',
+  'adaptiveQualityGuard',
+  'idlePowerSave'
 ];
 function defaultUserFxArchiveName(index) {
   return '存档 ' + (index + 1);
@@ -382,6 +384,8 @@ function normalizeFxArchiveSnapshot(raw) {
     lyricContextHighQuality: raw.lyricContextHighQuality !== false,
     lyricBackdropAdapt: raw.lyricBackdropAdapt !== false,
     coverBackdropAdapt: raw.coverBackdropAdapt !== false,
+    adaptiveQualityGuard: raw.adaptiveQualityGuard !== false,
+    idlePowerSave: raw.idlePowerSave !== false,
     visualTintMode: raw.visualTintMode === 'custom' ? 'custom' : 'auto',
     visualTintColor: normalizeHexColor(raw.visualTintColor || fxDefaults.visualTintColor),
     uiAccentColor: normalizeHexColor(raw.uiAccentColor || fxDefaults.uiAccentColor, fxDefaults.uiAccentColor),

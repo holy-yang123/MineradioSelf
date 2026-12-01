@@ -273,7 +273,9 @@ var FX_CONSOLE_LAYOUT = [
         fxConsoleItem('t-lyricBackdropAdapt', '全局歌词避光', '歌词 亮底 可读性 动态'),
         fxConsoleItem('t-coverBackdropAdapt', '封面粒子避光', '粒子 亮底 GPU 着色器'),
         fxConsoleItem('performance-background-seg', '后台渲染策略', '自动优化 保持运行 停止释放'),
-        fxConsoleItem('t-liveBackgroundKeep', '直播后台保持', '最小化继续渲染')
+        fxConsoleItem('t-liveBackgroundKeep', '直播后台保持', '最小化继续渲染'),
+        fxConsoleItem('t-adaptiveQualityGuard', '自适应降级保护', '性能 掉帧 自动降级 保护 分辨率'),
+        fxConsoleItem('t-idlePowerSave', '空闲节能降帧', '节能 暂停 降帧 空闲 GPU')
       ] },
       { key: 'memory', title: '内存管理', hint: '播放器压缩、系统释放范围和阈值', items: [
         fxConsoleItem('memory-status-chip', '系统内存状态', 'Mem Reduct 占用', false),

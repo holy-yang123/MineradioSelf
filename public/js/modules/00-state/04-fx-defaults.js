@@ -195,6 +195,8 @@ var fxDefaults = {
   memorySystemMask: 29,
   memorySafetyRevision: 3,
   liveBackgroundKeep: false,
+  adaptiveQualityGuard: true,
+  idlePowerSave: true,
   cam: 'off',
   gesturePlayerActions: true,
   gestureHandOverlay: true,

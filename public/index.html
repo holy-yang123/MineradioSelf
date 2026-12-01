@@ -1030,6 +1030,10 @@
           <div class="fx-toggle-grid">
             <div class="fx-toggle" id="t-liveBackgroundKeep" onclick="toggleFx('liveBackgroundKeep')"
               title="开启后后台或最小化时保持视觉渲染，不进入低占用暂停"><span>直播后台保持</span><span class="dot"></span></div>
+            <div class="fx-toggle" id="t-adaptiveQualityGuard" onclick="toggleFx('adaptiveQualityGuard')"
+              title="连续掉帧时自动降低渲染分辨率以保流畅，恢复后回弹"><span>自适应降级保护</span><span class="dot"></span></div>
+            <div class="fx-toggle" id="t-idlePowerSave" onclick="toggleFx('idlePowerSave')"
+              title="暂停且无交互时自动降低主循环刷新率以减少 GPU 与电耗"><span>空闲节能降帧</span><span class="dot"></span></div>
           </div>
           <div class="fx-section-label">内存压缩 / Mem Reduct</div>
           <div class="memory-status-chip" id="memory-status-chip">系统内存读取中...</div>
