@@ -257,17 +257,21 @@ function setPerfDiagNodeText(id, text) {
   if (node) node.textContent = text;
 }
 
+function hasFinitePerfNumber(val) {
+  return val != null && val !== '' && isFinite(Number(val));
+}
+
 function formatPerfMetricAvg(metrics, key) {
   var item = metrics && metrics[key];
-  if (!item || !isFinite(Number(item.avgMs))) return '—';
+  if (!item || !hasFinitePerfNumber(item.avgMs)) return '—';
   return Number(item.avgMs).toFixed(1) + 'ms';
 }
 
 function formatPerfMetricDetail(metrics, key) {
   var item = metrics && metrics[key];
-  if (!item || !isFinite(Number(item.avgMs))) return '—';
+  if (!item || !hasFinitePerfNumber(item.avgMs)) return '—';
   var avg = Number(item.avgMs).toFixed(1) + 'ms';
-  var max = isFinite(Number(item.maxMs)) ? Number(item.maxMs).toFixed(1) + 'ms' : '—';
+  var max = hasFinitePerfNumber(item.maxMs) ? Number(item.maxMs).toFixed(1) + 'ms' : '—';
   return '均 ' + avg + ' / 峰 ' + max;
 }
 
@@ -308,21 +312,21 @@ function refreshPerfDiagnosticsCard() {
   var runtime = snapshot.runtime || {};
   var power = snapshot.power || {};
 
-  var fpsText = isFinite(Number(render.fps)) ? (Math.round(Number(render.fps)) + ' FPS') : '—';
-  var hzText = isFinite(Number(render.displayHz)) && Number(render.displayHz) > 0
+  var fpsText = hasFinitePerfNumber(render.fps) ? (Math.round(Number(render.fps)) + ' FPS') : '—';
+  var hzText = hasFinitePerfNumber(render.displayHz) && Number(render.displayHz) > 0
     ? (Math.round(Number(render.displayHz) * 10) / 10 + ' Hz')
     : '—';
   setPerfDiagNodeText('perf-diag-fps', fpsText + ' / ' + hzText);
 
-  var dprRaw = isFinite(Number(viewport.renderPixelRatio)) && Number(viewport.renderPixelRatio) > 0
+  var dprRaw = hasFinitePerfNumber(viewport.renderPixelRatio) && Number(viewport.renderPixelRatio) > 0
     ? Number(viewport.renderPixelRatio)
-    : (isFinite(Number(hardware.devicePixelRatio)) && Number(hardware.devicePixelRatio) > 0
+    : (hasFinitePerfNumber(hardware.devicePixelRatio) && Number(hardware.devicePixelRatio) > 0
       ? Number(hardware.devicePixelRatio)
-      : (typeof window !== 'undefined' && isFinite(Number(window.devicePixelRatio)) ? Number(window.devicePixelRatio) : null));
+      : (typeof window !== 'undefined' && hasFinitePerfNumber(window.devicePixelRatio) ? Number(window.devicePixelRatio) : null));
   var dprText = dprRaw != null ? (dprRaw.toFixed(2) + 'x') : '—';
-  var guardLevel = isFinite(Number(guard.level))
+  var guardLevel = hasFinitePerfNumber(guard.level)
     ? Number(guard.level)
-    : (isFinite(Number(render.guardLevel)) ? Number(render.guardLevel) : 0);
+    : (hasFinitePerfNumber(render.guardLevel) ? Number(render.guardLevel) : 0);
   var guardText = (typeof fx !== 'undefined' && fx && fx.adaptiveQualityGuard === false)
     ? ('L' + guardLevel + ' (护航关)')
     : ('L' + guardLevel);
@@ -336,8 +340,8 @@ function refreshPerfDiagnosticsCard() {
       + ' / ' + formatPerfMetricAvg(metrics, 'visual.stage-lyrics')
   );
 
-  var heapMB = isFinite(Number(runtime.heapMB)) && Number(runtime.heapMB) > 0 ? (Math.round(Number(runtime.heapMB)) + ' MB') : '—';
-  var powerText = snapshot.power ? (power.onBattery ? '电池供电' : '交流电源') : '—';
+  var heapMB = hasFinitePerfNumber(runtime.heapMB) && Number(runtime.heapMB) > 0 ? (Math.round(Number(runtime.heapMB)) + ' MB') : '—';
+  var powerText = typeof power.onBattery === 'boolean' ? (power.onBattery ? '电池供电' : '交流电源') : '—';
   setPerfDiagNodeText('perf-diag-heap-power', heapMB + ' / ' + powerText);
 
   var cacheTotal = sumPerfCacheCounts(runtime.cacheCounts);
@@ -415,13 +419,14 @@ function applyRecommendedPerformanceProfile() {
   }
   if (typeof setPerformanceQualityMode === 'function') {
     setPerformanceQualityMode(recommendedQuality, true);
-  } else if (typeof fx !== 'undefined' && fx) {
-    fx.performanceQuality = recommendedQuality;
-  }
-
-  updatePerformanceControls();
-  if (typeof saveLyricLayout === 'function') {
-    saveLyricLayout({ user: true, reason: 'recommendedPerformanceProfile' });
+  } else {
+    if (typeof fx !== 'undefined' && fx) {
+      fx.performanceQuality = recommendedQuality;
+    }
+    updatePerformanceControls();
+    if (typeof saveLyricLayout === 'function') {
+      saveLyricLayout({ user: true, reason: 'recommendedPerformanceProfile' });
+    }
   }
   refreshPerfDiagnosticsCard();
   if (typeof showToast === 'function') {

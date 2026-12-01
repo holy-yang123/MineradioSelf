@@ -70,34 +70,35 @@ function bindModalBackdropClose() {
     });
   });
 }
-if (typeof window.showLoginModal !== 'function') {
-  window.showLoginModal = async function showLoginModalLazyEntry(opts) {
-    if (typeof window.ensureMineradioFeatureLoaded === 'function') {
-      await window.ensureMineradioFeatureLoaded('accountFlows');
+var accountModalGlobal = typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this);
+if (typeof accountModalGlobal.showLoginModal !== 'function') {
+  accountModalGlobal.showLoginModal = async function showLoginModalLazyEntry(opts) {
+    if (typeof accountModalGlobal.ensureMineradioFeatureLoaded === 'function') {
+      await accountModalGlobal.ensureMineradioFeatureLoaded('accountFlows');
     }
-    if (typeof window.showLoginModal === 'function' && window.showLoginModal !== showLoginModalLazyEntry) {
-      return window.showLoginModal(opts);
+    if (typeof accountModalGlobal.showLoginModal === 'function' && accountModalGlobal.showLoginModal !== showLoginModalLazyEntry) {
+      return accountModalGlobal.showLoginModal(opts);
     }
   };
 }
-if (typeof window.closeLoginModal !== 'function') {
-  window.closeLoginModal = function closeLoginModalFallback() {
+if (typeof accountModalGlobal.closeLoginModal !== 'function') {
+  accountModalGlobal.closeLoginModal = function closeLoginModalFallback() {
     var modal = document.getElementById('login-modal');
     if (modal && typeof closeModalMotion === 'function') closeModalMotion(modal);
   };
 }
-if (typeof window.openUpdatePanel !== 'function') {
-  window.openUpdatePanel = async function openUpdatePanelLazyEntry() {
-    if (typeof window.ensureMineradioFeatureLoaded === 'function') {
-      await window.ensureMineradioFeatureLoaded('accountFlows');
+if (typeof accountModalGlobal.openUpdatePanel !== 'function') {
+  accountModalGlobal.openUpdatePanel = async function openUpdatePanelLazyEntry() {
+    if (typeof accountModalGlobal.ensureMineradioFeatureLoaded === 'function') {
+      await accountModalGlobal.ensureMineradioFeatureLoaded('accountFlows');
     }
-    if (typeof window.openUpdatePanel === 'function' && window.openUpdatePanel !== openUpdatePanelLazyEntry) {
-      return window.openUpdatePanel();
+    if (typeof accountModalGlobal.openUpdatePanel === 'function' && accountModalGlobal.openUpdatePanel !== openUpdatePanelLazyEntry) {
+      return accountModalGlobal.openUpdatePanel();
     }
   };
 }
-if (typeof window.closeUpdatePanel !== 'function') {
-  window.closeUpdatePanel = function closeUpdatePanelFallback() {
+if (typeof accountModalGlobal.closeUpdatePanel !== 'function') {
+  accountModalGlobal.closeUpdatePanel = function closeUpdatePanelFallback() {
     var modal = document.getElementById('update-modal');
     if (modal && typeof closeModalMotion === 'function') closeModalMotion(modal);
   };

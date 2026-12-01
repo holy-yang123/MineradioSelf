@@ -405,6 +405,30 @@ test('refreshPerfDiagnosticsCard safely handles missing probe, snapshot, or hard
   assert.match(env.elements.fpsEl.textContent, /—/);
   assert.match(env.elements.frameTotalEl.textContent, /—/);
   assert.match(env.elements.heapPowerEl.textContent, /—/);
+
+  // Explicit null/empty metrics and empty power object must render '—' instead of 0 / 交流电源
+  const emptyMetricsEnv = createDiagnosticsContext({
+    perfSummary: {
+      metrics: {
+        'frame.total': { avgMs: null, maxMs: '' },
+        'renderer.render': { avgMs: '' },
+      },
+      render: { fps: null, displayHz: null, guardLevel: null },
+    },
+    runtimeSnapshot: {
+      render: { fps: null, displayHz: '', guardLevel: null },
+      viewport: {},
+      qualityGuard: { level: null },
+      runtime: { heapMB: null, cacheCounts: {} },
+      power: {},
+    },
+  });
+  emptyMetricsEnv.context.refreshPerfDiagnosticsCard();
+  assert.equal(emptyMetricsEnv.elements.fpsEl.textContent, '— / —');
+  assert.equal(emptyMetricsEnv.elements.frameTotalEl.textContent, '—');
+  assert.equal(emptyMetricsEnv.elements.stagesEl.textContent, '— / — / —');
+  assert.equal(emptyMetricsEnv.elements.heapPowerEl.textContent, '— / —');
+  assert.match(emptyMetricsEnv.elements.dprGuardEl.textContent, /\/ L0$/);
 });
 
 test('applyRecommendedPerformanceProfile recommends balanced + guard + idlePowerSave on lowSpec or high pressure, and high on strong hardware', () => {
@@ -431,9 +455,12 @@ test('applyRecommendedPerformanceProfile recommends balanced + guard + idlePower
   assert.equal(lowEnv.context.fx.idlePowerSave, true);
   assert.equal(lowEnv.elements.adaptiveToggle.classList.contains('on'), true);
   assert.equal(lowEnv.elements.idleToggle.classList.contains('on'), true);
-  assert.ok(
-    lowEnv.getSavedLayouts().some((entry) => entry && entry.user === true && entry.reason === 'recommendedPerformanceProfile')
+  assert.equal(
+    lowEnv.getSavedLayouts().length,
+    1,
+    'applyRecommendedPerformanceProfile must persist layout exactly once via setPerformanceQualityMode'
   );
+  assert.equal(lowEnv.getSavedLayouts()[0].user, true);
   assert.ok(lowEnv.getToasts().length >= 1);
   assert.ok(lowEnv.getRendererPowerCalls() >= 1);
 

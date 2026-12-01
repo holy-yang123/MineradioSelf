@@ -3686,7 +3686,7 @@ while ($true) {
   try {
     const proc = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'ignore'],
     });
     desktopLyricsMousePoller = proc;
     desktopLyricsMousePollerMode = 'powershell';
@@ -3739,7 +3739,7 @@ function startDesktopLyricsMousePoller() {
     try {
       const proc = spawn(helperPath, args, {
         windowsHide: true,
-        stdio: ['pipe', 'pipe', 'pipe'],
+        stdio: ['pipe', 'pipe', 'ignore'],
       });
       desktopLyricsMousePoller = proc;
       desktopLyricsMousePollerMode = 'native';

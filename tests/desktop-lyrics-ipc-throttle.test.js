@@ -501,3 +501,24 @@ test('event-driven pushDesktopLyricsState(true) hooks exist on lyric line change
   assert.match(lyricsFetchSource, /pushDesktopLyricsState\s*\(\s*true\s*\)/, 'renderLyrics must trigger pushDesktopLyricsState(true)');
   assert.match(seekSource, /pushDesktopLyricsState\s*\(\s*true\s*\)/, 'seeked event must trigger pushDesktopLyricsState(true)');
 });
+
+test('applyDesktopLyricsState(false) does not send duplicate initial updateDesktopLyrics IPC after setDesktopLyricsEnabled', () => {
+  const env = createOverlayContext({
+    fx: {
+      desktopLyrics: true,
+      desktopLyricsHighlight: false,
+      desktopLyricsCinema: false,
+      desktopLyricsFps: 60,
+    },
+    audio: { currentTime: 0.2, duration: 180, playbackRate: 1, paused: false, ended: false },
+  });
+
+  env.ctx.applyDesktopLyricsState(false);
+  assert.equal(env.enabledCalls.length, 1, 'setDesktopLyricsEnabled must be called once');
+  assert.equal(env.updateCalls.length, 0, 'updateDesktopLyrics must not be redundantly called right after setDesktopLyricsEnabled');
+
+  // Subsequent non-forced tick with unchanged static state must also stay silent
+  env.advanceNow(1000);
+  env.ctx.syncDesktopOverlayState();
+  assert.equal(env.updateCalls.length, 0, 'unchanged tick after applyDesktopLyricsState(false) must not push redundant full payload');
+});

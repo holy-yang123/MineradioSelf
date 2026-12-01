@@ -1489,15 +1489,23 @@ function applyDesktopLyricsState(force) {
   normalizeDevelopmentLockedFxState();
   var payload = desktopLyricsPayload(true, true);
   var payloadCustomFontId = payload.customFont ? payload.customFont.id : '';
+  var sentEnabledState = false;
   if (typeof api.setDesktopLyricsEnabled === 'function') {
+    var keys = desktopLyricsStateKeys(Object.assign({}, payload, {
+      customFontId: payloadCustomFontId
+    }));
+    desktopOverlayPushState.lyricsAt = performance.now();
+    desktopOverlayPushState.lastLyricsStaticKey = keys.staticKey;
+    desktopOverlayPushState.lastLyricsKey = keys.dynamicKey;
     desktopOverlayPushState.lastLyricsCustomFontId = payloadCustomFontId;
     desktopOverlayPushState.lastLyricsBeatKey = payload.beatMapKey || '';
     api.setDesktopLyricsEnabled(!!payload.enabled, payload).catch(function (e) { console.warn('desktop lyrics state failed:', e); });
+    sentEnabledState = true;
   } else {
     desktopOverlayPushState.lastLyricsCustomFontId = '';
   }
   syncDesktopOverlayScheduler();
-  if (payload.enabled || force) pushDesktopLyricsState(!!force);
+  if (force || (!sentEnabledState && payload.enabled)) pushDesktopLyricsState(!!force);
 }
 function pushWallpaperState(force) {
   var api = getDesktopWindowApi();
