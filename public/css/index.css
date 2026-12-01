@@ -11858,6 +11858,101 @@ body.desktop-shell.diy-mode #bottom-bar.stage-mode {
   margin-top: 10px
 }
 
+.perf-diagnostics-card {
+  margin-top: 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, .08);
+  background: rgba(255, 255, 255, .03);
+  overflow: hidden
+}
+
+.perf-diagnostics-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, .86);
+  text-align: left;
+  cursor: pointer
+}
+
+.perf-diagnostics-head:hover {
+  background: rgba(255, 255, 255, .04)
+}
+
+.perf-diagnostics-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0
+}
+
+.perf-diagnostics-title strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, .9)
+}
+
+.perf-diagnostics-title small {
+  font-size: 10px;
+  color: rgba(255, 255, 255, .45)
+}
+
+.perf-diagnostics-head .arrow {
+  font-size: 10px;
+  color: rgba(255, 255, 255, .45);
+  transition: transform .16s ease
+}
+
+.perf-diagnostics-card.open .perf-diagnostics-head .arrow,
+.perf-diagnostics-card[data-open="true"] .perf-diagnostics-head .arrow {
+  transform: rotate(90deg)
+}
+
+.perf-diagnostics-body {
+  padding: 0 11px 11px;
+  border-top: 1px solid rgba(255, 255, 255, .06)
+}
+
+.perf-diagnostics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 9px
+}
+
+.perf-diag-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, .18);
+  border: 1px solid rgba(255, 255, 255, .05)
+}
+
+.perf-diag-item span {
+  font-size: 10px;
+  color: rgba(255, 255, 255, .48)
+}
+
+.perf-diag-item strong {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, .88);
+  word-break: break-word
+}
+
+.perf-diagnostics-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 9px
+}
+
 .fx-close {
   border: none;
   background: transparent;

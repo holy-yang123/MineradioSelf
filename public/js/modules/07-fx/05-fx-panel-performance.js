@@ -227,6 +227,211 @@ function setForegroundFpsMode(mode, silent) {
   }
   if (!silent) showToast(next === 'vsync' ? '前台帧率: 跟随屏幕垂直同步' : ('前台帧率上限: ' + next + ' FPS'));
 }
+var perfDiagnosticsOpen = false;
+var perfDiagnosticsTimer = 0;
+var perfDiagnosticsPanelObserver = null;
+var perfDiagnosticsLastPanelOpen = false;
+
+function isFxPanelCurrentlyOpen() {
+  var panel = typeof document !== 'undefined' ? document.getElementById('fx-panel') : null;
+  return Boolean(panel && panel.classList && (panel.classList.contains('show') || panel.classList.contains('peek')));
+}
+
+function ensurePerfDiagnosticsPanelCloseHook() {
+  if (perfDiagnosticsPanelObserver || typeof MutationObserver !== 'function') return;
+  var panel = typeof document !== 'undefined' ? document.getElementById('fx-panel') : null;
+  if (!panel || !panel.classList) return;
+  perfDiagnosticsLastPanelOpen = isFxPanelCurrentlyOpen();
+  perfDiagnosticsPanelObserver = new MutationObserver(function () {
+    var openNow = isFxPanelCurrentlyOpen();
+    if (perfDiagnosticsLastPanelOpen && !openNow && perfDiagnosticsOpen) {
+      togglePerfDiagnosticsCard(false);
+    }
+    perfDiagnosticsLastPanelOpen = openNow;
+  });
+  perfDiagnosticsPanelObserver.observe(panel, { attributes: true, attributeFilter: ['class'] });
+}
+
+function setPerfDiagNodeText(id, text) {
+  var node = typeof document !== 'undefined' ? document.getElementById(id) : null;
+  if (node) node.textContent = text;
+}
+
+function formatPerfMetricAvg(metrics, key) {
+  var item = metrics && metrics[key];
+  if (!item || !isFinite(Number(item.avgMs))) return '—';
+  return Number(item.avgMs).toFixed(1) + 'ms';
+}
+
+function formatPerfMetricDetail(metrics, key) {
+  var item = metrics && metrics[key];
+  if (!item || !isFinite(Number(item.avgMs))) return '—';
+  var avg = Number(item.avgMs).toFixed(1) + 'ms';
+  var max = isFinite(Number(item.maxMs)) ? Number(item.maxMs).toFixed(1) + 'ms' : '—';
+  return '均 ' + avg + ' / 峰 ' + max;
+}
+
+function sumPerfCacheCounts(cacheCounts) {
+  if (!cacheCounts || typeof cacheCounts !== 'object') return null;
+  var keys = Object.keys(cacheCounts);
+  if (!keys.length) return 0;
+  var total = 0;
+  for (var i = 0; i < keys.length; i++) {
+    var val = Number(cacheCounts[keys[i]]);
+    if (isFinite(val) && val > 0) total += val;
+  }
+  return total;
+}
+
+function readPerfDiagnosticsContext() {
+  var perfSummary = (typeof window !== 'undefined' && window.__mineradioPerf && typeof window.__mineradioPerf.summary === 'function')
+    ? window.__mineradioPerf.summary()
+    : null;
+  var snapshot = (typeof collectRuntimePerfSnapshot === 'function')
+    ? collectRuntimePerfSnapshot()
+    : null;
+  var hardware = (typeof runtimeHardwareProfile !== 'undefined' && runtimeHardwareProfile)
+    ? runtimeHardwareProfile
+    : (snapshot && snapshot.hardware ? snapshot.hardware : null);
+  return { perfSummary: perfSummary, snapshot: snapshot, hardware: hardware };
+}
+
+function refreshPerfDiagnosticsCard() {
+  var data = readPerfDiagnosticsContext();
+  var perfSummary = data.perfSummary || {};
+  var snapshot = data.snapshot || {};
+  var hardware = data.hardware || {};
+  var metrics = perfSummary.metrics || (snapshot.probe && snapshot.probe.metrics) || {};
+  var render = snapshot.render || perfSummary.render || {};
+  var viewport = snapshot.viewport || {};
+  var guard = snapshot.qualityGuard || {};
+  var runtime = snapshot.runtime || {};
+  var power = snapshot.power || {};
+
+  var fpsText = isFinite(Number(render.fps)) ? (Math.round(Number(render.fps)) + ' FPS') : '—';
+  var hzText = isFinite(Number(render.displayHz)) && Number(render.displayHz) > 0
+    ? (Math.round(Number(render.displayHz) * 10) / 10 + ' Hz')
+    : '—';
+  setPerfDiagNodeText('perf-diag-fps', fpsText + ' / ' + hzText);
+
+  var dprRaw = isFinite(Number(viewport.renderPixelRatio)) && Number(viewport.renderPixelRatio) > 0
+    ? Number(viewport.renderPixelRatio)
+    : (isFinite(Number(hardware.devicePixelRatio)) && Number(hardware.devicePixelRatio) > 0
+      ? Number(hardware.devicePixelRatio)
+      : (typeof window !== 'undefined' && isFinite(Number(window.devicePixelRatio)) ? Number(window.devicePixelRatio) : null));
+  var dprText = dprRaw != null ? (dprRaw.toFixed(2) + 'x') : '—';
+  var guardLevel = isFinite(Number(guard.level))
+    ? Number(guard.level)
+    : (isFinite(Number(render.guardLevel)) ? Number(render.guardLevel) : 0);
+  var guardText = (typeof fx !== 'undefined' && fx && fx.adaptiveQualityGuard === false)
+    ? ('L' + guardLevel + ' (护航关)')
+    : ('L' + guardLevel);
+  setPerfDiagNodeText('perf-diag-dpr-guard', dprText + ' / ' + guardText);
+
+  setPerfDiagNodeText('perf-diag-frame-total', formatPerfMetricDetail(metrics, 'frame.total'));
+  setPerfDiagNodeText(
+    'perf-diag-stages',
+    formatPerfMetricAvg(metrics, 'renderer.render')
+      + ' / ' + formatPerfMetricAvg(metrics, 'audio.analysis')
+      + ' / ' + formatPerfMetricAvg(metrics, 'visual.stage-lyrics')
+  );
+
+  var heapMB = isFinite(Number(runtime.heapMB)) && Number(runtime.heapMB) > 0 ? (Math.round(Number(runtime.heapMB)) + ' MB') : '—';
+  var powerText = snapshot.power ? (power.onBattery ? '电池供电' : '交流电源') : '—';
+  setPerfDiagNodeText('perf-diag-heap-power', heapMB + ' / ' + powerText);
+
+  var cacheTotal = sumPerfCacheCounts(runtime.cacheCounts);
+  var cacheText = cacheTotal != null ? (cacheTotal + ' 项') : '—';
+  var cores = Number(hardware.cores) || 0;
+  var memGB = Number(hardware.deviceMemoryGB) || 0;
+  var hwTier = hardware.lowSpec ? '低配' : (hardware.balancedSpec ? '均衡' : ((cores > 0 || memGB > 0) ? '高配' : '—'));
+  var hwText = cores > 0 ? (cores + '核' + (memGB > 0 ? ' ' + memGB + 'G' : '') + ' · ' + hwTier) : hwTier;
+  setPerfDiagNodeText('perf-diag-cache-hw', cacheText + ' / ' + hwText);
+}
+
+function togglePerfDiagnosticsCard(open) {
+  var nextOpen = typeof open === 'boolean' ? open : !perfDiagnosticsOpen;
+  perfDiagnosticsOpen = nextOpen;
+
+  var card = typeof document !== 'undefined' ? document.getElementById('perf-diagnostics-card') : null;
+  var toggleBtn = typeof document !== 'undefined' ? document.getElementById('perf-diagnostics-toggle') : null;
+  var body = typeof document !== 'undefined' ? document.getElementById('perf-diagnostics-body') : null;
+
+  if (card) {
+    card.setAttribute('data-open', nextOpen ? 'true' : 'false');
+    if (card.classList) card.classList.toggle('open', nextOpen);
+  }
+  if (toggleBtn) toggleBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+  if (body) body.hidden = !nextOpen;
+
+  if (perfDiagnosticsTimer) {
+    clearInterval(perfDiagnosticsTimer);
+    perfDiagnosticsTimer = 0;
+  }
+
+  if (!nextOpen) return;
+
+  ensurePerfDiagnosticsPanelCloseHook();
+  refreshPerfDiagnosticsCard();
+  perfDiagnosticsTimer = setInterval(function () {
+    if (perfDiagnosticsLastPanelOpen && !isFxPanelCurrentlyOpen()) {
+      togglePerfDiagnosticsCard(false);
+      return;
+    }
+    refreshPerfDiagnosticsCard();
+  }, 1000);
+}
+
+function applyRecommendedPerformanceProfile() {
+  var profile = (typeof refreshRuntimeHardwareSurfaceProfile === 'function')
+    ? refreshRuntimeHardwareSurfaceProfile()
+    : ((typeof runtimeHardwareProfile !== 'undefined' && runtimeHardwareProfile) ? runtimeHardwareProfile : null);
+  var snapshot = (typeof collectRuntimePerfSnapshot === 'function') ? collectRuntimePerfSnapshot() : null;
+  var render = snapshot && snapshot.render ? snapshot.render : null;
+  var guard = snapshot && snapshot.qualityGuard ? snapshot.qualityGuard : null;
+
+  var pressure = (typeof adaptiveLoadPressureLevel === 'function')
+    ? Number(adaptiveLoadPressureLevel()) || 0
+    : (render && isFinite(Number(render.adaptivePressure)) ? Number(render.adaptivePressure) : 0);
+  var guardLevel = guard && isFinite(Number(guard.level))
+    ? Number(guard.level)
+    : (render && isFinite(Number(render.guardLevel)) ? Number(render.guardLevel) : 0);
+
+  var isLowSpec = Boolean(
+    profile && (
+      profile.lowSpec
+      || profile.lowCore
+      || profile.lowMemory
+      || (Number(profile.cores) > 0 && Number(profile.cores) <= 4)
+      || (Number(profile.deviceMemoryGB) > 0 && Number(profile.deviceMemoryGB) <= 4)
+    )
+  );
+  var highPressure = pressure >= 2 || guardLevel >= 1;
+  var recommendedQuality = (isLowSpec || highPressure) ? 'balanced' : 'high';
+
+  if (typeof fx !== 'undefined' && fx) {
+    fx.adaptiveQualityGuard = true;
+    fx.idlePowerSave = true;
+  }
+  if (typeof setPerformanceQualityMode === 'function') {
+    setPerformanceQualityMode(recommendedQuality, true);
+  } else if (typeof fx !== 'undefined' && fx) {
+    fx.performanceQuality = recommendedQuality;
+  }
+
+  updatePerformanceControls();
+  if (typeof saveLyricLayout === 'function') {
+    saveLyricLayout({ user: true, reason: 'recommendedPerformanceProfile' });
+  }
+  refreshPerfDiagnosticsCard();
+  if (typeof showToast === 'function') {
+    showToast(
+      recommendedQuality === 'balanced'
+        ? '已应用推荐平衡配置：中画质 · 自适应降级保护与空闲节能已开启'
+        : '已应用推荐性能配置：高画质 · 自适应降级保护与空闲节能已开启'
+    );
+  }
+}
 function updateFxInputs() {
   normalizeDevelopmentLockedFxState();
   applyShelfCameraDefaultAngle(false);

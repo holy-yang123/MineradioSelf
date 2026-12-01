@@ -1035,6 +1035,31 @@
             <div class="fx-toggle" id="t-idlePowerSave" onclick="toggleFx('idlePowerSave')"
               title="暂停且无交互时自动降低主循环刷新率以减少 GPU 与电耗"><span>空闲节能降帧</span><span class="dot"></span></div>
           </div>
+          <div class="perf-diagnostics-card" id="perf-diagnostics-card" data-open="false">
+            <button type="button" class="perf-diagnostics-head" id="perf-diagnostics-toggle"
+              aria-expanded="false" aria-controls="perf-diagnostics-body"
+              onclick="togglePerfDiagnosticsCard()">
+              <span class="perf-diagnostics-title">
+                <strong>实时性能体检</strong>
+                <small id="perf-diag-summary-hint">展开后每秒采样，折叠零开销</small>
+              </span>
+              <span class="arrow" aria-hidden="true">▶</span>
+            </button>
+            <div class="perf-diagnostics-body" id="perf-diagnostics-body" hidden>
+              <div class="perf-diagnostics-grid">
+                <div class="perf-diag-item"><span>帧率 / 刷新率</span><strong id="perf-diag-fps"></strong></div>
+                <div class="perf-diag-item"><span>渲染 DPR / 护航</span><strong id="perf-diag-dpr-guard"></strong></div>
+                <div class="perf-diag-item"><span>单帧总耗时</span><strong id="perf-diag-frame-total"></strong></div>
+                <div class="perf-diag-item"><span>渲染 / 音频 / 歌词</span><strong id="perf-diag-stages"></strong></div>
+                <div class="perf-diag-item"><span>JS 堆 / 供电</span><strong id="perf-diag-heap-power"></strong></div>
+                <div class="perf-diag-item"><span>缓存数 / 硬件</span><strong id="perf-diag-cache-hw"></strong></div>
+              </div>
+              <div class="perf-diagnostics-actions">
+                <button type="button" class="fx-mini-btn" id="perf-diag-apply-recommended"
+                  onclick="applyRecommendedPerformanceProfile()">一键应用推荐平衡配置</button>
+              </div>
+            </div>
+          </div>
           <div class="fx-section-label">内存压缩 / Mem Reduct</div>
           <div class="memory-status-chip" id="memory-status-chip">系统内存读取中...</div>
           <div class="fx-sub memory-status-sub" id="memory-status-sub">后台先压缩播放器进程；系统级释放可清工作集、修改页、待机页</div>
