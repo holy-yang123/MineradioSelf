@@ -144,6 +144,17 @@ test('applyCssCompositorBudget safely no-ops without documentElement and syncs f
   const ultraCap = rootEl.style.getPropertyValue('--mr-glass-blur-cap');
   assert.ok(ultraCap === '' || parseInt(ultraCap, 10) >= 40);
   assert.equal(rootEl.getAttribute('data-glass-svg'), 'on');
+
+  // Verify currentCssGuardLevel() reads runtimeFrameGuardLevel() when guardLevel is omitted
+  context.runtimeFrameGuardLevel = () => 1;
+  context.applyRendererPowerMode();
+  assert.equal(rootEl.style.getPropertyValue('--mr-glass-blur-cap'), '14px');
+  assert.equal(rootEl.getAttribute('data-glass-svg'), 'on');
+
+  context.runtimeFrameGuardLevel = () => 2;
+  context.applyRendererPowerMode();
+  assert.equal(rootEl.style.getPropertyValue('--mr-glass-blur-cap'), '10px');
+  assert.equal(rootEl.getAttribute('data-glass-svg'), 'off');
 });
 
 test('public/css/index.css disables backdrop-filter and will-change on hidden panels and caps high-blur rules', () => {
@@ -152,13 +163,20 @@ test('public/css/index.css disables backdrop-filter and will-change on hidden pa
   // Hidden panel rules must match actual show/peek classes used in CSS/JS
   assert.match(css, /#fx-panel:not\(\.show\):not\(\.peek\)[^}]*backdrop-filter:\s*none\s*!important/);
   assert.match(css, /#fx-panel:not\(\.show\):not\(\.peek\)[^}]*will-change:\s*auto\s*!important/);
+  assert.match(css, /#fx-panel:not\(\.show\):not\(\.peek\) \.fx-panel-tabs[^}]*backdrop-filter:\s*none\s*!important/);
+  assert.match(css, /#fx-panel:not\(\.show\):not\(\.peek\) \.fx-console-toolbar[^}]*backdrop-filter:\s*none\s*!important/);
+  assert.match(css, /#fx-panel:not\(\.show\):not\(\.peek\) \.fx-console-popover[^}]*backdrop-filter:\s*none\s*!important/);
   assert.match(css, /#playlist-panel:not\(\.show\):not\(\.peek\)[^}]*backdrop-filter:\s*none\s*!important/);
   assert.match(css, /#playlist-panel:not\(\.show\):not\(\.peek\)[^}]*will-change:\s*auto\s*!important/);
+  assert.match(css, /#playlist-panel:not\(\.show\):not\(\.peek\):not\(\.pinned\) \.playlist-panel-sticky[^}]*backdrop-filter:\s*none\s*!important/);
+  assert.match(css, /#playlist-panel:not\(\.show\):not\(\.peek\):not\(\.pinned\) \.queue-toolbar[^}]*backdrop-filter:\s*none\s*!important/);
   assert.match(css, /\.modal-mask:not\(\.show\)[^}]*backdrop-filter:\s*none\s*!important/);
   assert.match(css, /\.modal-mask:not\(\.show\)[^}]*will-change:\s*auto\s*!important/);
   assert.match(css, /#mini-queue-popover:not\(\.show\)[^}]*backdrop-filter:\s*none\s*!important/);
+  assert.match(css, /#bottom-bar\.soft-hidden[^}]*backdrop-filter:\s*none\s*!important/);
+  assert.match(css, /body\.home-controls-locked #bottom-bar[^}]*backdrop-filter:\s*none\s*!important/);
 
-  // SVG filter disable rule under html[data-glass-svg="off"]
+  // SVG filter disable rule under html[data-glass-svg="off"] must not override .soft-hidden
   assert.match(
     css,
     /html\[data-glass-svg="off"\][^}]*--saved-panel-glass-svg-filter:\s*var\(--saved-panel-glass-filter\)/,
@@ -167,14 +185,34 @@ test('public/css/index.css disables backdrop-filter and will-change on hidden pa
     css,
     /html\[data-glass-svg="off"\][^}]*--saved-button-glass-svg-filter:\s*var\(--saved-button-glass-filter\)/,
   );
+  assert.match(
+    css,
+    /html\[data-glass-svg="off"\]\.control-glass-svg-ok #bottom-bar\.visible:not\(\.soft-hidden\)/,
+  );
+  assert.doesNotMatch(
+    css,
+    /html\[data-glass-svg="off"\]\.control-glass-svg-ok #bottom-bar\.visible(?!:not\(\.soft-hidden\))/,
+  );
 
-  // Every backdrop-filter blur >= 20px must be bounded via min(..., var(--mr-glass-blur-cap, ...))
-  const uncappedHighBlurMatches = css.match(/(?:-webkit-)?backdrop-filter:[^;{}]*\bblur\((?:2\d|3\d|4\d)px\)/g) || [];
+  // Every backdrop-filter blur >= 20px (including playlist sticky/toolbar variables) must be bounded via min(..., var(--mr-glass-blur-cap, ...))
+  const uncappedHighBlurMatches = css.match(
+    /(?:-webkit-)?backdrop-filter:[^;{}]*\bblur\((?:(?:2\d|3\d|4\d)px|var\(--playlist-(?:sticky|toolbar)-blur,\s*\d+px\))\)/g,
+  ) || [];
   assert.deepEqual(
     uncappedHighBlurMatches,
     [],
     `Found uncapped high-blur backdrop-filter rules: ${uncappedHighBlurMatches.slice(0, 5).join(', ')}`,
   );
+
+  const stickyCappedMatches = css.match(
+    /blur\(min\(var\(--playlist-sticky-blur,\s*38px\),\s*var\(--mr-glass-blur-cap,\s*var\(--playlist-sticky-blur,\s*38px\)\)\)\)/g,
+  ) || [];
+  assert.equal(stickyCappedMatches.length, 4);
+
+  const toolbarCappedMatches = css.match(
+    /blur\(min\(var\(--playlist-toolbar-blur,\s*28px\),\s*var\(--mr-glass-blur-cap,\s*var\(--playlist-toolbar-blur,\s*28px\)\)\)\)/g,
+  ) || [];
+  assert.equal(toolbarCappedMatches.length, 4);
 
   const cappedBlurMatches = css.match(/blur\(min\(\d+px,\s*var\(--mr-glass-blur-cap,\s*\d+px\)\)\)/g) || [];
   assert.ok(cappedBlurMatches.length >= 20, `Expected capped blur rules, found ${cappedBlurMatches.length}`);
