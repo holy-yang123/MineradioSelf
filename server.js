@@ -132,7 +132,7 @@ const {
   readCuefieldFeedbackStats,
 } = require('./cuefield/feedback-log');
 const { planCuefieldTransitionFromCache } = require('./cuefield/mineradio-bridge');
-const { createCoverProxyCache } = require('./cover-proxy-cache');
+const { createCoverProxyCache, handleCoverProxyRequest } = require('./cover-proxy-cache');
 
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -6784,61 +6784,13 @@ const server = http.createServer(async (req, res) => {
 
   // ---------- 封面代理 (带 CORS 头, 给 canvas 提取像素用) ----------
   if (pn === '/api/cover') {
-    try {
-      const coverUrl = url.searchParams.get('url');
-      // URL 校验: 必须是 http(s) 开头, 否则直接 404 (不要让 fetch 抛错)
-      if (!coverUrl || !/^https?:\/\//i.test(coverUrl)) {
-        res.writeHead(400, { 'Access-Control-Allow-Origin': '*' });
-        res.end('Invalid cover url');
-        return;
-      }
-      const result = await coverProxyCache.getOrFetch(coverUrl, async (targetUrl) => {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 12000);
-        try {
-          const resp = await fetch(targetUrl, {
-            headers: { 'User-Agent': UA, 'Referer': 'https://music.163.com/' },
-            signal: controller.signal,
-          });
-          const contentType = resp.headers.get('content-type') || '';
-          const contentLength = resp.headers.get('content-length');
-          const buffer = Buffer.from(await resp.arrayBuffer());
-          return {
-            status: resp.status,
-            contentType,
-            contentLength,
-            buffer,
-          };
-        } finally {
-          clearTimeout(timer);
-        }
-      });
-      const status = result.status || 200;
-      const ct = result.contentType || 'image/jpeg';
-      const hdr = {
-        'Content-Type': ct,
-        'Access-Control-Allow-Origin': '*',
-        'Cross-Origin-Resource-Policy': 'cross-origin',
-        'Cache-Control': 'public, max-age=86400',
-      };
-      if (result.buffer && result.buffer.length > 0) {
-        hdr['Content-Length'] = String(result.buffer.length);
-      } else if (result.contentLength) {
-        hdr['Content-Length'] = result.contentLength;
-      }
-      res.writeHead(status, hdr);
-      if (status === 204 || status === 304) {
-        res.end();
-      } else {
-        res.end(result.buffer || Buffer.alloc(0));
-      }
-    } catch (err) {
-      console.error('[Cover]', err);
-      if (!res.headersSent) {
-        res.writeHead(err && err.name === 'AbortError' ? 504 : 500);
-      }
-      res.end();
-    }
+    await handleCoverProxyRequest({
+      coverUrl: url.searchParams.get('url'),
+      res,
+      cache: coverProxyCache,
+      requestHeaders: { 'User-Agent': UA, 'Referer': 'https://music.163.com/' },
+      timeoutMs: 12000,
+    });
     return;
   }
 

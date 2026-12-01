@@ -141,6 +141,13 @@ function createCoverProxyCache(options = {}) {
   let diskInitPromise = null;
 
   const inFlight = new Map();
+  let diskMutationQueue = Promise.resolve();
+
+  function enqueueDiskMutation(task) {
+    const next = diskMutationQueue.then(task, task);
+    diskMutationQueue = next.catch(() => {});
+    return next;
+  }
 
   function touchDiskIndex(key) {
     const existing = diskIndex.get(key);
@@ -218,9 +225,14 @@ function createCoverProxyCache(options = {}) {
         const entries = await fs.promises.readdir(cacheDir, { withFileTypes: true });
         const discovered = [];
         for (const dirent of entries) {
-          if (!dirent.isFile() || !dirent.name.endsWith(CACHE_FILE_EXT)) continue;
-          const key = dirent.name.slice(0, -CACHE_FILE_EXT.length);
+          if (!dirent.isFile()) continue;
           const filePath = path.join(cacheDir, dirent.name);
+          if (dirent.name.endsWith('.tmp')) {
+            await fs.promises.unlink(filePath).catch(() => {});
+            continue;
+          }
+          if (!dirent.name.endsWith(CACHE_FILE_EXT)) continue;
+          const key = dirent.name.slice(0, -CACHE_FILE_EXT.length);
           const meta = await readCacheFileMeta(filePath);
           if (!meta) {
             await fs.promises.unlink(filePath).catch(() => {});
@@ -284,37 +296,39 @@ function createCoverProxyCache(options = {}) {
   }
 
   async function writeToDisk(key, url, entry) {
-    let tmpPath = '';
-    try {
-      await ensureDiskInitialized();
-      if (diskDisabled || diskLimitBytes <= 0) return;
-      const size = entry.buffer.length;
-      if (size > diskLimitBytes) return;
+    return enqueueDiskMutation(async () => {
+      let tmpPath = '';
+      try {
+        await ensureDiskInitialized();
+        if (diskDisabled || diskLimitBytes <= 0) return;
+        const size = entry.buffer.length;
+        if (size > diskLimitBytes) return;
 
-      const targetPath = path.join(cacheDir, `${key}${CACHE_FILE_EXT}`);
-      tmpPath = path.join(
-        cacheDir,
-        `${key}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`
-      );
-      const encoded = encodeCacheFile(url, entry.contentType, entry.buffer);
-      await fs.promises.writeFile(tmpPath, encoded);
-      await fs.promises.rename(tmpPath, targetPath);
-      tmpPath = '';
+        const targetPath = path.join(cacheDir, `${key}${CACHE_FILE_EXT}`);
+        tmpPath = path.join(
+          cacheDir,
+          `${key}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`
+        );
+        const encoded = encodeCacheFile(url, entry.contentType, entry.buffer);
+        await fs.promises.writeFile(tmpPath, encoded);
+        await fs.promises.rename(tmpPath, targetPath);
+        tmpPath = '';
 
-      removeDiskIndexEntry(key);
-      diskIndex.set(key, {
-        filePath: targetPath,
-        size,
-        contentType: entry.contentType,
-        url,
-      });
-      diskBytes += size;
-      await evictDiskIfNeeded();
-    } catch (_) {
-      if (tmpPath) {
-        await fs.promises.unlink(tmpPath).catch(() => {});
+        removeDiskIndexEntry(key);
+        diskIndex.set(key, {
+          filePath: targetPath,
+          size,
+          contentType: entry.contentType,
+          url,
+        });
+        diskBytes += size;
+        await evictDiskIfNeeded();
+      } catch (_) {
+        if (tmpPath) {
+          await fs.promises.unlink(tmpPath).catch(() => {});
+        }
       }
-    }
+    });
   }
 
   async function getOrFetch(url, fetcher) {
@@ -377,8 +391,84 @@ function createCoverProxyCache(options = {}) {
   };
 }
 
+/**
+ * Handles an HTTP /api/cover proxy request using the provided cover cache.
+ */
+async function handleCoverProxyRequest({
+  coverUrl,
+  res,
+  cache,
+  fetchImpl = fetch,
+  requestHeaders = {},
+  timeoutMs = 12000,
+}) {
+  try {
+    if (!coverUrl || !/^https?:\/\//i.test(coverUrl)) {
+      res.writeHead(400, { 'Access-Control-Allow-Origin': '*' });
+      res.end('Invalid cover url');
+      return;
+    }
+    const result = await cache.getOrFetch(coverUrl, async (targetUrl) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const resp = await fetchImpl(targetUrl, {
+          headers: requestHeaders,
+          signal: controller.signal,
+        });
+        const contentType = (resp.headers && typeof resp.headers.get === 'function' ? resp.headers.get('content-type') : '') || '';
+        const contentLength = resp.headers && typeof resp.headers.get === 'function' ? resp.headers.get('content-length') : null;
+        const buffer = Buffer.from(await resp.arrayBuffer());
+        return {
+          status: resp.status,
+          contentType,
+          contentLength,
+          buffer,
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+    const rawStatus = Number(result && result.status);
+    const status = Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : 502;
+    const rawCt = String((result && result.contentType) || '').trim();
+    const ct = rawCt || 'image/jpeg';
+    const cacheControl = status === 200 && /^image\//i.test(rawCt) ? 'public, max-age=86400' : 'no-store';
+    const hdr = {
+      'Content-Type': ct,
+      'Access-Control-Allow-Origin': '*',
+      'Cross-Origin-Resource-Policy': 'cross-origin',
+      'Cache-Control': cacheControl,
+    };
+    if (status !== 204 && status !== 304) {
+      if (result && result.buffer && result.buffer.length > 0) {
+        hdr['Content-Length'] = String(result.buffer.length);
+      } else if (result && result.contentLength) {
+        hdr['Content-Length'] = String(result.contentLength);
+      }
+    }
+    res.writeHead(status, hdr);
+    if (status === 204 || status === 304) {
+      res.end();
+    } else {
+      res.end((result && result.buffer) || Buffer.alloc(0));
+    }
+  } catch (err) {
+    console.error('[Cover]', err);
+    if (!res.headersSent) {
+      const errStatus = err && err.name === 'AbortError' ? 504 : 500;
+      res.writeHead(errStatus, {
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'no-store',
+      });
+    }
+    res.end();
+  }
+}
+
 module.exports = {
   createCoverProxyCache,
+  handleCoverProxyRequest,
   DEFAULT_MEMORY_LIMIT_BYTES,
   DEFAULT_MAX_ENTRY_BYTES,
   DEFAULT_DISK_LIMIT_BYTES,

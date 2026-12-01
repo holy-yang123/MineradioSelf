@@ -286,19 +286,254 @@ test('default limits and cacheDir respect requirements and MINERADIO_COVER_CACHE
   }
 });
 
-test('server.js wires cover-proxy-cache into /api/cover with required headers and abort timeout', () => {
+test('ensureDiskInitialized cleans up stale .tmp files and concurrent disk writes serialize safely', async () => {
+  const { createCoverProxyCache } = require(path.join(root, 'cover-proxy-cache'));
+  const cacheDir = makeTempDir('cover-tmp-cleanup-');
+  const staleTmp = path.join(cacheDir, 'deadbeef.123.tmp');
+  fs.writeFileSync(staleTmp, 'partial-crash-data');
+  try {
+    const cache = createCoverProxyCache({
+      cacheDir,
+      memoryLimitBytes: 100,
+      diskLimitBytes: 120,
+      maxEntryBytes: 100,
+    });
+
+    await Promise.all([
+      cache.getOrFetch('https://img.example.com/w1.jpg', async () => ({
+        status: 200,
+        contentType: 'image/jpeg',
+        buffer: Buffer.alloc(60, 1),
+      })),
+      cache.getOrFetch('https://img.example.com/w2.jpg', async () => ({
+        status: 200,
+        contentType: 'image/jpeg',
+        buffer: Buffer.alloc(60, 2),
+      })),
+      cache.getOrFetch('https://img.example.com/w3.jpg', async () => ({
+        status: 200,
+        contentType: 'image/jpeg',
+        buffer: Buffer.alloc(60, 3),
+      })),
+    ]);
+
+    assert.equal(fs.existsSync(staleTmp), false);
+    const stats = cache.getStats();
+    assert.ok(stats.diskBytes <= 120);
+  } finally {
+    cleanupDir(cacheDir);
+  }
+});
+
+test('fetcher rejection clears inFlight so subsequent retries succeed', async () => {
+  const { createCoverProxyCache } = require(path.join(root, 'cover-proxy-cache'));
+  const cacheDir = makeTempDir('cover-retry-');
+  try {
+    const cache = createCoverProxyCache({ cacheDir });
+    let attempts = 0;
+    const url = 'https://img.example.com/flaky.jpg';
+
+    await assert.rejects(
+      Promise.all([
+        cache.getOrFetch(url, async () => {
+          attempts += 1;
+          await new Promise((r) => setTimeout(r, 10));
+          throw new Error('upstream boom');
+        }),
+        cache.getOrFetch(url, async () => {
+          attempts += 1;
+          throw new Error('should coalesce');
+        }),
+      ]),
+      /upstream boom/
+    );
+    assert.equal(attempts, 1);
+    assert.equal(cache.getStats().inFlightCount, 0);
+
+    const payload = Buffer.from('recovered-image');
+    const recovered = await cache.getOrFetch(url, async () => {
+      attempts += 1;
+      return { status: 200, contentType: 'image/jpeg', buffer: payload };
+    });
+    assert.equal(attempts, 2);
+    assert.equal(recovered.status, 200);
+    assert.deepEqual(recovered.buffer, payload);
+  } finally {
+    cleanupDir(cacheDir);
+  }
+});
+
+function createMockRes() {
+  const res = {
+    statusCode: null,
+    headers: {},
+    headersSent: false,
+    body: null,
+    ended: false,
+    writeHead(status, headers) {
+      this.statusCode = status;
+      this.headers = headers || {};
+      this.headersSent = true;
+    },
+    end(chunk) {
+      if (chunk !== undefined) {
+        this.body = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      }
+      this.ended = true;
+    },
+  };
+  return res;
+}
+
+test('handleCoverProxyRequest handles 200 caching, non-cacheable no-store, 204/304, 502 fallback, 504 abort, and 400 validation', async () => {
+  const { createCoverProxyCache, handleCoverProxyRequest } = require(path.join(root, 'cover-proxy-cache'));
+  const cacheDir = makeTempDir('cover-route-');
+  try {
+    const cache = createCoverProxyCache({ cacheDir });
+    const imgBuf = Buffer.from('png-binary-payload');
+    let upstreamCalls = 0;
+
+    // 1. 200 image/* response -> cached + Cache-Control: public, max-age=86400
+    const res1 = createMockRes();
+    await handleCoverProxyRequest({
+      coverUrl: 'https://img.example.com/cover.png',
+      res: res1,
+      cache,
+      fetchImpl: async () => {
+        upstreamCalls += 1;
+        return {
+          status: 200,
+          headers: new Map([['content-type', 'image/png']]),
+          arrayBuffer: async () => imgBuf,
+        };
+      },
+    });
+    assert.equal(res1.statusCode, 200);
+    assert.equal(res1.headers['Content-Type'], 'image/png');
+    assert.equal(res1.headers['Content-Length'], String(imgBuf.length));
+    assert.equal(res1.headers['Access-Control-Allow-Origin'], '*');
+    assert.equal(res1.headers['Cross-Origin-Resource-Policy'], 'cross-origin');
+    assert.equal(res1.headers['Cache-Control'], 'public, max-age=86400');
+    assert.deepEqual(res1.body, imgBuf);
+
+    // Second request hits cache without calling fetchImpl
+    const res1Hit = createMockRes();
+    await handleCoverProxyRequest({
+      coverUrl: 'https://img.example.com/cover.png',
+      res: res1Hit,
+      cache,
+      fetchImpl: async () => {
+        upstreamCalls += 1;
+        throw new Error('should not fetch');
+      },
+    });
+    assert.equal(upstreamCalls, 1);
+    assert.equal(res1Hit.statusCode, 200);
+    assert.equal(res1Hit.headers['Cache-Control'], 'public, max-age=86400');
+    assert.deepEqual(res1Hit.body, imgBuf);
+
+    // 2. Non-200 and non-image/* -> Cache-Control: no-store
+    const res404 = createMockRes();
+    await handleCoverProxyRequest({
+      coverUrl: 'https://img.example.com/missing.jpg',
+      res: res404,
+      cache,
+      fetchImpl: async () => ({
+        status: 404,
+        headers: new Map([['content-type', 'image/jpeg']]),
+        arrayBuffer: async () => Buffer.from('not found'),
+      }),
+    });
+    assert.equal(res404.statusCode, 404);
+    assert.equal(res404.headers['Cache-Control'], 'no-store');
+
+    const resHtml = createMockRes();
+    await handleCoverProxyRequest({
+      coverUrl: 'https://img.example.com/blocked.jpg',
+      res: resHtml,
+      cache,
+      fetchImpl: async () => ({
+        status: 200,
+        headers: new Map([['content-type', 'text/html; charset=utf-8']]),
+        arrayBuffer: async () => Buffer.from('<html>blocked</html>'),
+      }),
+    });
+    assert.equal(resHtml.statusCode, 200);
+    assert.equal(resHtml.headers['Cache-Control'], 'no-store');
+
+    // 3. 204 / 304 -> omit Content-Length and Cache-Control: no-store
+    const res204 = createMockRes();
+    await handleCoverProxyRequest({
+      coverUrl: 'https://img.example.com/empty.jpg',
+      res: res204,
+      cache,
+      fetchImpl: async () => ({
+        status: 204,
+        headers: new Map([['content-type', 'image/jpeg'], ['content-length', '0']]),
+        arrayBuffer: async () => Buffer.alloc(0),
+      }),
+    });
+    assert.equal(res204.statusCode, 204);
+    assert.equal('Content-Length' in res204.headers, false);
+    assert.equal(res204.headers['Cache-Control'], 'no-store');
+
+    // 4. Invalid/zero status -> fallback to 502 and Cache-Control: no-store
+    const resInvalidStatus = createMockRes();
+    await handleCoverProxyRequest({
+      coverUrl: 'https://img.example.com/zero-status.jpg',
+      res: resInvalidStatus,
+      cache: {
+        getOrFetch: async () => ({ status: 0, contentType: 'image/jpeg', buffer: Buffer.alloc(0) }),
+      },
+    });
+    assert.equal(resInvalidStatus.statusCode, 502);
+    assert.equal(resInvalidStatus.headers['Cache-Control'], 'no-store');
+
+    // 5. AbortError -> 504 with CORS header
+    const resAbort = createMockRes();
+    await handleCoverProxyRequest({
+      coverUrl: 'https://img.example.com/timeout.jpg',
+      res: resAbort,
+      cache,
+      timeoutMs: 15,
+      fetchImpl: (_url, opts) => new Promise((_, reject) => {
+        opts.signal.addEventListener('abort', () => {
+          const err = new Error('The operation was aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      }),
+    });
+    assert.equal(resAbort.statusCode, 504);
+    assert.equal(resAbort.headers['Access-Control-Allow-Origin'], '*');
+    assert.equal(resAbort.headers['Cache-Control'], 'no-store');
+
+    // 6. Invalid URL -> 400 with CORS header
+    const resBadUrl = createMockRes();
+    await handleCoverProxyRequest({
+      coverUrl: 'file:///etc/passwd',
+      res: resBadUrl,
+      cache,
+    });
+    assert.equal(resBadUrl.statusCode, 400);
+    assert.equal(resBadUrl.headers['Access-Control-Allow-Origin'], '*');
+  } finally {
+    cleanupDir(cacheDir);
+  }
+});
+
+test('server.js wires handleCoverProxyRequest and packaging manifests include cover-proxy-cache.js', () => {
   const serverSource = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   assert.match(serverSource, /require\(['"]\.\/cover-proxy-cache['"]\)/);
   assert.match(serverSource, /createCoverProxyCache\s*\(/);
 
   const coverRouteMatch = serverSource.match(/if\s*\(pn === '\/api\/cover'\)\s*\{[\s\S]*?(?=\n\s*if\s*\(pn === '\/api\/audio'\))/);
   assert.ok(coverRouteMatch, '/api/cover route block should exist');
-  const routeCode = coverRouteMatch[0];
-  assert.match(routeCode, /coverProxyCache\.getOrFetch\s*\(/);
-  assert.match(routeCode, /AbortController|fetchWithTimeout/);
-  assert.match(routeCode, /'Content-Type'/);
-  assert.match(routeCode, /'Content-Length'/);
-  assert.match(routeCode, /'Access-Control-Allow-Origin':\s*'\*'/);
-  assert.match(routeCode, /'Cross-Origin-Resource-Policy':\s*'cross-origin'/);
-  assert.match(routeCode, /'Cache-Control':\s*'public, max-age=86400'/);
+  assert.match(coverRouteMatch[0], /handleCoverProxyRequest\s*\(/);
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  assert.ok(Array.isArray(pkg.build.files) && pkg.build.files.includes('cover-proxy-cache.js'));
+
+  const beta = JSON.parse(fs.readFileSync(path.join(root, 'electron-builder.internal-beta.json'), 'utf8'));
+  assert.ok(Array.isArray(beta.files) && beta.files.includes('cover-proxy-cache.js'));
 });

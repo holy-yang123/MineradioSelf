@@ -35,6 +35,7 @@
     "*-api.js",
     "qishui-audio-decryptor/**/*",
     "dj-analyzer.js",
+    "cover-proxy-cache.js",
     "LICENSE",
     "NOTICE.md",
     "docs/THIRD_PARTY_PORTS.md",
