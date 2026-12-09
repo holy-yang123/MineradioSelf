@@ -17,6 +17,8 @@ var UI_HIT_SELECTOR = '#search-area,#upload-panel,#top-right,#fullscreen-diy-zon
 
 function isPointerOverUi(e) {
   if (!e) return false;
+  var target = e.target;
+  if (target && target.closest) return !!target.closest(UI_HIT_SELECTOR);
   var el = document.elementFromPoint(e.clientX, e.clientY);
   return !!(el && el.closest && el.closest(UI_HIT_SELECTOR));
 }

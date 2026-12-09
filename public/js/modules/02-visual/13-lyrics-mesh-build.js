@@ -1,3 +1,13 @@
+// 歌词 sparks 共享 uniform：动画数学在 vertex shader 里算，CPU 每帧只更新这四个值
+// uTime 直接引用全局 uniform 对象，与 14-stage 的 t = uniforms.uTime.value 同源
+var lyricSparkUniforms = {
+  uTime: uniforms.uTime,
+  uBass: { value: 0 },
+  uMid: { value: 0 },
+  uBeatGlow: { value: 0 },
+  uParticlesOn: { value: 1 }
+};
+
 function primeLyricMeshOpacity(mesh, amount) {
   if (!mesh || !mesh.userData || !mesh.userData.lyric) return;
   var data = mesh.userData.lyric;
@@ -136,7 +146,9 @@ function buildLyricMesh(input, preparedRowLayerBundle, preparedMasks) {
   var pgeo = new THREE.BufferGeometry();
   var ppos = new Float32Array(sparkCount * 3);
   var pseed = new Float32Array(sparkCount);
+  var pindex = new Float32Array(sparkCount);
   for (var i = 0; i < sparkCount; i++) {
+    pindex[i] = i;
     var angle = Math.random() * Math.PI * 2;
     var ring = 0.78 + Math.pow(Math.random(), 1.45) * 0.58;
     var rx = textWorldW * (0.50 + Math.random() * 0.22) + 0.10;
@@ -148,22 +160,44 @@ function buildLyricMesh(input, preparedRowLayerBundle, preparedMasks) {
   }
   pgeo.setAttribute('position', new THREE.BufferAttribute(ppos, 3));
   pgeo.setAttribute('seed', new THREE.BufferAttribute(pseed, 1));
+  pgeo.setAttribute('aIndex', new THREE.BufferAttribute(pindex, 1));
   var pmat = new THREE.ShaderMaterial({
     uniforms: {
       uMap: { value: dotTexture },
       uSize: { value: 0.052 },
       uOpacity: { value: 0 },
       uColor: { value: lyricBeatGlowThreeColor(pal, '#fff7d2', 0.30) },
-      uPixel: uniforms.uPixel
+      uPixel: uniforms.uPixel,
+      uSeed: { value: group.userData.floatSeed },
+      uTime: lyricSparkUniforms.uTime,
+      uBass: lyricSparkUniforms.uBass,
+      uMid: lyricSparkUniforms.uMid,
+      uBeatGlow: lyricSparkUniforms.uBeatGlow,
+      uParticlesOn: lyricSparkUniforms.uParticlesOn
     },
     vertexShader: [
       'attribute float seed;',
+      'attribute float aIndex;',
       'uniform float uSize;',
       'uniform float uPixel;',
+      'uniform float uSeed;',
+      'uniform float uTime;',
+      'uniform float uBass;',
+      'uniform float uMid;',
+      'uniform float uBeatGlow;',
+      'uniform float uParticlesOn;',
       'varying float vSeed;',
       'void main(){',
       '  vSeed = seed;',
-      '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
+      '  float si = aIndex;',
+      '  float s = si * 12.989 + uSeed;',
+      '  float dustBreath = mix(0.18, 0.62 + 0.38 * sin(uTime * (0.32 + mod(si, 7.0) * 0.025) + s), uParticlesOn);',
+      '  float drift = mix(0.30, 1.0, uParticlesOn);',
+      '  vec3 p = position;',
+      '  p.x += sin(uTime * (0.18 + mod(si, 5.0) * 0.025) + s) * (0.045 + uBass * 0.030 + uBeatGlow * 0.052) * drift + cos(uTime * 0.11 + s) * 0.018 * dustBreath;',
+      '  p.y += cos(uTime * (0.16 + mod(si, 6.0) * 0.024) + s) * (0.042 + uMid * 0.026 + uBeatGlow * 0.046) * drift + sin(uTime * 0.13 + s) * 0.016 * dustBreath;',
+      '  p.z += sin(uTime * (0.24 + mod(si, 4.0) * 0.035) + s) * (0.036 + uBeatGlow * 0.028) * drift;',
+      '  vec4 mv = modelViewMatrix * vec4(p, 1.0);',
       '  float jitter = 0.58 + fract(sin(seed * 19.17) * 43758.5453) * 1.18;',
       '  float depth = clamp(2.2 / max(0.35, -mv.z), 0.54, 1.55);',
       '  gl_PointSize = uSize * jitter * depth * uPixel * 120.0;',
@@ -215,7 +249,6 @@ function buildLyricMesh(input, preparedRowLayerBundle, preparedMasks) {
     trackScrollOffset: rowLayerBundle ? rowLayerBundle.trackTargetIndex : (payload && payload.trackIndex),
     renderInitialTextReady: !(rowLayerBundle && rowLayerBundle.usesTrack),
     renderInitialTextReadyAt: 0,
-    basePositions: ppos.slice ? ppos.slice(0) : new Float32Array(ppos),
     textWorldW: textWorldW, textWorldH: textWorldH, worldW: worldW, worldH: worldH, lineWorldStep: lineWorldStep, translationLineStepWorld: translationLineStepWorld, singleLineSwap: singleLineSwap, glowFrameLocked: !!(glowMeta && glowMeta.matchMask), suppressStaticGlow: rowLayersActive
   };
   group.userData.displayKey = payload ? payload.key : text;

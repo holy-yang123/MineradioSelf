@@ -216,15 +216,10 @@ function activateFocusZone(type) {
     orbit.focus.phi = shelfProfile.portrait ? -0.24 : -0.32;
     orbit.focus.radius = shelfProfile.portrait ? 4.8 : 3.8;
     orbit.focus.lookAt.set(0, shelfProfile.portrait ? -1.86 : -1.7, 0.8);
-  } else if (type === 'queue') {
-    // 队列在左侧 HTML 面板, 相机微微左移 + 抬升
-    orbit.focus.theta = 0.40;
-    orbit.focus.phi = 0.05;
-    orbit.focus.radius = 5.8;
-    orbit.focus.lookAt.set(-1.2, 0, 0);
   }
 }
 function setFocusZone(type, immediate) {
+  if (type === 'queue') type = null;
   if (type && !shouldUseShelfDynamicCamera(type)) {
     if (/^shelf-/.test(String(orbit.focus.type || ''))) orbit.focus.active = false;
     type = null;

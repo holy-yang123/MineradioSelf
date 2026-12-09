@@ -27,7 +27,7 @@ function requestOnce(url, headers = {}) {
   });
 }
 
-test('module manifest covers all 105 modules without duplicates or missing files', () => {
+test('module manifest covers all 106 modules without duplicates or missing files', () => {
   const manifestPath = path.join(ROOT, 'public', 'js', 'module-manifest.js');
   assert.equal(fs.existsSync(manifestPath), true, 'public/js/module-manifest.js should exist');
 
@@ -46,8 +46,8 @@ test('module manifest covers all 105 modules without duplicates or missing files
     ...manifest.lazyGroups.cuefield,
   ];
 
-  assert.equal(combined.length, 105, 'core + lazy groups should cover all 105 modules');
-  assert.equal(new Set(combined).size, 105, 'manifest should not contain duplicate module paths');
+  assert.equal(combined.length, 106, 'core + lazy groups should cover all 106 modules');
+  assert.equal(new Set(combined).size, 106, 'manifest should not contain duplicate module paths');
 
   for (const relPath of combined) {
     const absPath = path.join(ROOT, 'public', relPath);

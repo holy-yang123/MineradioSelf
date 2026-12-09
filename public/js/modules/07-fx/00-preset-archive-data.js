@@ -432,7 +432,9 @@ function normalizeFxArchiveSnapshot(raw) {
     memoryAutoTrimApp: raw.memoryAutoTrimApp !== false,
     memoryAutoTrimOnBackground: raw.memoryAutoTrimOnBackground !== false,
     memoryAutoSystemTrim: raw.memoryAutoSystemTrim === true,
-    memorySystemAutoElevate: raw.memorySystemAutoElevate === true,
+    memorySystemAutoElevate: Number(raw.memorySafetyRevision) === fxDefaults.memorySafetyRevision
+      ? raw.memorySystemAutoElevate === true
+      : fxDefaults.memorySystemAutoElevate === true,
     memorySystemIntervalMin: archiveNumber(raw, 'memorySystemIntervalMin', fxDefaults.memorySystemIntervalMin, 5, 180),
     memorySystemThresholdPercent: archiveNumber(raw, 'memorySystemThresholdPercent', fxDefaults.memorySystemThresholdPercent, 50, 98),
     memorySystemMask: archiveNumber(raw, 'memorySystemMask', fxDefaults.memorySystemMask, 1, 29),

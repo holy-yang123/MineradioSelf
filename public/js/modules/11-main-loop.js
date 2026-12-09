@@ -798,6 +798,20 @@ function animate() {
     resetThumbCoverScaleCache();
   }
 
+  if (window.MineradioWallpaperBackdrop && MineradioWallpaperBackdrop.isActive()) {
+    var backdropDimmed = (typeof shouldDimWallpaperForShelf === 'function' && shouldDimWallpaperForShelf())
+      || (document.body && document.body.classList && document.body.classList.contains('empty-home-visible'));
+    MineradioWallpaperBackdrop.update(dt, {
+      width: window.innerWidth,
+      height: window.innerHeight,
+      orbitTheta: typeof orbit !== 'undefined' && orbit ? (Number(orbit.theta) || 0) : 0,
+      orbitPhi: typeof orbit !== 'undefined' && orbit ? (Number(orbit.phi) || 0) : 0,
+      mouseX: typeof mouseWorld !== 'undefined' && mouseWorld ? (Number(mouseWorld.x) || 0) : 0,
+      mouseY: typeof mouseWorld !== 'undefined' && mouseWorld ? (Number(mouseWorld.y) || 0) : 0,
+      dimmed: backdropDimmed
+    });
+  }
+
   var rendererPerfStart = performance.now();
   renderer.render(scene, camera);
   if (perfProbe && perfProbe.markSince) perfProbe.markSince('renderer.render', rendererPerfStart);

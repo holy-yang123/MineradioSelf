@@ -32,6 +32,8 @@ const SAFE_PROPERTY_KEY = /^[a-z0-9_.-]{1,128}$/i;
 const BLOCKED_PROPERTY_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
 const MAX_SCENE_PROPERTIES = 256;
 const MAX_PROPERTY_OPTIONS = 64;
+const MAX_RECORDED_LOOP_BYTES = 120 * 1024 * 1024;
+const RECORDED_LOOPS_DIR_NAME = 'wallpaper-engine-recorded-loops';
 
 const IMAGE_MIME = new Map([
   ['.jpg', 'image/jpeg'],
@@ -547,6 +549,9 @@ class WallpaperEngineLibrary {
   constructor(options = {}) {
     this.userDataPath = normalizeAbsolutePath(options.userDataPath || process.cwd());
     this.configPath = normalizeAbsolutePath(options.configPath || path.join(this.userDataPath, CONFIG_FILE));
+    this.recordedLoopDir = normalizeAbsolutePath(
+      options.recordedLoopPath || path.join(this.userDataPath, RECORDED_LOOPS_DIR_NAME)
+    );
     this.autoDiscover = options.autoDiscover !== false;
     const config = this.readConfig();
     this.manualRoots = config.manualRoots;
@@ -710,16 +715,23 @@ class WallpaperEngineLibrary {
         );
       } catch (_) { continue; }
       if (!indexed || nextIndex.has(indexed.item.id)) continue;
+      const loopStat = await this.statRecordedLoop(indexed.item.id);
+      indexed.item.hasRecordedLoop = !!loopStat;
+      indexed.item.recordedLoopUpdatedAt = loopStat ? Math.round(Number(loopStat.mtimeMs) || 0) : 0;
       projects.push(indexed.item);
       nextIndex.set(indexed.item.id, indexed.record);
     }
-    projects.sort((a, b) => Number(b.playable) - Number(a.playable) || Number(b.enginePlayable) - Number(a.enginePlayable) || a.title.localeCompare(b.title, 'zh-CN'));
+    projects.sort((a, b) => Number(b.playable) - Number(a.playable)
+      || Number(b.hasRecordedLoop) - Number(a.hasRecordedLoop)
+      || Number(b.enginePlayable) - Number(a.enginePlayable)
+      || a.title.localeCompare(b.title, 'zh-CN'));
     if (!this.disposed && generation === this.generation) this.index = nextIndex;
     const snapshot = {
       ok: true,
       projects,
       count: projects.length,
       dynamicCount: projects.filter((item) => item.playable && item.mediaType === 'video').length,
+      recordedLoopCount: projects.filter((item) => item.hasRecordedLoop === true).length,
       enginePlayableCount: projects.filter((item) => item.enginePlayable).length,
       previewOnlyCount: projects.filter((item) => item.previewOnly).length,
       sourceCount: sources.length,
@@ -755,7 +767,96 @@ class WallpaperEngineLibrary {
     return tracked;
   }
 
+  recordedLoopPath(id) {
+    const normalized = String(id || '').toLowerCase();
+    if (!/^[a-f0-9]{24}$/.test(normalized) || !this.recordedLoopDir) return '';
+    const candidate = path.resolve(this.recordedLoopDir, `${normalized}.webm`);
+    return isInside(this.recordedLoopDir, candidate) ? candidate : '';
+  }
+
+  async statRecordedLoop(id) {
+    const target = this.recordedLoopPath(id);
+    if (!target) return null;
+    try {
+      const stat = await fs.promises.stat(target);
+      return stat.isFile() && stat.size > 1024 ? stat : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async saveRecordedLoop(id, rawData) {
+    const normalized = String(id || '').toLowerCase();
+    if (!/^[a-f0-9]{24}$/.test(normalized)) throw new Error('WALLPAPER_LOOP_ID_INVALID');
+    const buffer = Buffer.isBuffer(rawData)
+      ? rawData
+      : (rawData instanceof Uint8Array
+        ? Buffer.from(rawData.buffer, rawData.byteOffset, rawData.byteLength)
+        : (rawData instanceof ArrayBuffer ? Buffer.from(rawData) : null));
+    if (!buffer || buffer.length < 1024 || buffer.length > MAX_RECORDED_LOOP_BYTES) {
+      throw new Error('WALLPAPER_LOOP_PAYLOAD_INVALID');
+    }
+    // WebM / EBML magic header: 1A 45 DF A3
+    if (buffer[0] !== 0x1a || buffer[1] !== 0x45 || buffer[2] !== 0xdf || buffer[3] !== 0xa3) {
+      throw new Error('WALLPAPER_LOOP_FORMAT_INVALID');
+    }
+    const target = this.recordedLoopPath(normalized);
+    if (!target) throw new Error('WALLPAPER_LOOP_PATH_INVALID');
+    await fs.promises.mkdir(this.recordedLoopDir, { recursive: true });
+    const temp = `${target}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      await fs.promises.writeFile(temp, buffer);
+      await fs.promises.rename(temp, target).catch(async () => {
+        await fs.promises.copyFile(temp, target);
+        await fs.promises.unlink(temp).catch(() => {});
+      });
+    } catch (error) {
+      await fs.promises.unlink(temp).catch(() => {});
+      throw error;
+    }
+    const stat = await fs.promises.stat(target);
+    const updatedAt = Math.round(Number(stat.mtimeMs) || Date.now());
+    if (this.snapshot && Array.isArray(this.snapshot.projects)) {
+      for (const project of this.snapshot.projects) {
+        if (project.id === normalized) {
+          project.hasRecordedLoop = true;
+          project.recordedLoopUpdatedAt = updatedAt;
+        }
+      }
+      this.snapshot.recordedLoopCount = this.snapshot.projects.filter((item) => item.hasRecordedLoop === true).length;
+    }
+    return {
+      ok: true,
+      id: normalized,
+      bytes: buffer.length,
+      updatedAt,
+    };
+  }
+
+  async deleteRecordedLoop(id) {
+    const normalized = String(id || '').toLowerCase();
+    if (!/^[a-f0-9]{24}$/.test(normalized)) throw new Error('WALLPAPER_LOOP_ID_INVALID');
+    const target = this.recordedLoopPath(normalized);
+    if (target) {
+      await fs.promises.unlink(target).catch(() => {});
+    }
+    if (this.snapshot && Array.isArray(this.snapshot.projects)) {
+      for (const project of this.snapshot.projects) {
+        if (project.id === normalized) {
+          project.hasRecordedLoop = false;
+          project.recordedLoopUpdatedAt = 0;
+        }
+      }
+      this.snapshot.recordedLoopCount = this.snapshot.projects.filter((item) => item.hasRecordedLoop === true).length;
+    }
+    return { ok: true, id: normalized };
+  }
+
   async validatedRecordFile(record, kind) {
+    if (kind === 'loop') {
+      const loopStat = await this.statRecordedLoop(record && record.id);
+      return loopStat ? this.recordedLoopPath(record.id) : '';
+    }
     const target = kind === 'media' ? record.media : record.preview;
     if (!target) return '';
     try {
@@ -837,14 +938,16 @@ class WallpaperEngineLibrary {
     } catch (_) {
       return new Response('Not found', { status: 404, headers: { 'X-Content-Type-Options': 'nosniff' } });
     }
-    const kind = url.hostname === 'media' ? 'media' : (url.hostname === 'preview' ? 'preview' : '');
+    const kind = url.hostname === 'media'
+      ? 'media'
+      : (url.hostname === 'preview' ? 'preview' : (url.hostname === 'loop' ? 'loop' : ''));
     if (url.searchParams.get('token') !== this.mediaToken) {
       return new Response('Not found', { status: 404, headers: { 'X-Content-Type-Options': 'nosniff' } });
     }
     if (!/^[a-f0-9]{24}$/i.test(id)) return new Response('Not found', { status: 404, headers: { 'X-Content-Type-Options': 'nosniff' } });
     id = id.toLowerCase();
-    const record = kind && this.index.get(id);
-    if (!record) return new Response('Not found', { status: 404, headers: { 'X-Content-Type-Options': 'nosniff' } });
+    const record = kind === 'loop' ? (this.index.get(id) || { id }) : (kind && this.index.get(id));
+    if (!record || !kind) return new Response('Not found', { status: 404, headers: { 'X-Content-Type-Options': 'nosniff' } });
     const target = await this.validatedRecordFile(record, kind);
     if (!target) return new Response('Not found', { status: 404, headers: { 'X-Content-Type-Options': 'nosniff' } });
     let stat;

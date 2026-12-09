@@ -274,9 +274,13 @@ function layoutFullscreenDiyZone() {
   }
   left = Math.max(12, Math.min(innerWidth - width - 12, left));
   top = Math.max(8, Math.min(innerHeight - height - 8, top));
-  document.documentElement.style.setProperty('--fullscreen-diy-left', left.toFixed(1) + 'px');
-  document.documentElement.style.setProperty('--fullscreen-diy-top', top.toFixed(1) + 'px');
-  document.documentElement.style.setProperty('--fullscreen-diy-width', width + 'px');
+  var rootStyle = document.documentElement.style;
+  var leftVal = left.toFixed(1) + 'px';
+  var topVal = top.toFixed(1) + 'px';
+  var widthVal = width + 'px';
+  if (rootStyle.getPropertyValue('--fullscreen-diy-left') !== leftVal) rootStyle.setProperty('--fullscreen-diy-left', leftVal);
+  if (rootStyle.getPropertyValue('--fullscreen-diy-top') !== topVal) rootStyle.setProperty('--fullscreen-diy-top', topVal);
+  if (rootStyle.getPropertyValue('--fullscreen-diy-width') !== widthVal) rootStyle.setProperty('--fullscreen-diy-width', widthVal);
   return { left: left, top: top, width: width, height: height };
 }
 function scheduleFullscreenDiyLayout() {

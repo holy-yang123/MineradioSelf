@@ -31,40 +31,29 @@ assert.match(
 );
 assert.match(
   captureBlock,
-  /if \(options\.sourceIdOnly === true\)[\s\S]{0,180}DISPLAY_MEDIA_FALLBACK_DISABLED/,
+  /DISPLAY_MEDIA_FALLBACK_DISABLED/,
   'source-id-only mode must explicitly disable display-media fallback'
 );
-assert.match(
+assert.doesNotMatch(
   captureBlock,
-  /if \(options\.sourceIdOnly !== true && typeof navigator\.mediaDevices\.getDisplayMedia === 'function'\)/,
-  'getDisplayMedia may only run outside source-id-only mode'
+  /getDisplayMedia/,
+  'on-demand loop recording must never fall back to getDisplayMedia on Windows 10'
 );
 
 const scenePrepareBlock = sourceBlock(
   libraryText,
   'window.__mineradioPrepareWallpaperEngineCapture = async function',
-  'window.__mineradioPrepareWallpaperEngineGlassCapture = async function'
+  'function clearWallpaperEngineLayerMedia'
 );
 assert.match(
   scenePrepareBlock,
-  /openWallpaperEngineCaptureStream\(sessionId, fps, sourceId, \{\s*sourceIdOnly: true,\s*purpose: 'scene'\s*\}\)/,
-  'WE scene pak preparation must not fall back to getDisplayMedia on Windows 10'
+  /sourceIdOnly:\s*true/,
+  'WE on-demand loop recording must use exact source-id capture only'
 );
 assert.doesNotMatch(
   scenePrepareBlock,
   /getDisplayMedia/,
-  'scene preparation must not directly request display-media capture'
+  'loop recording preparation must not directly request display-media capture'
 );
 
-const glassPrepareBlock = sourceBlock(
-  libraryText,
-  'window.__mineradioPrepareWallpaperEngineGlassCapture = async function',
-  'window.__mineradioPrepareWallpaperEngineHostBoundsChange = function'
-);
-assert.match(
-  glassPrepareBlock,
-  /sourceIdOnly: true/,
-  'WE glass sampler must also use exact source-id capture only'
-);
-
-console.log('[OK] Wallpaper Engine pak capture avoids Win10 display-capture yellow border fallback.');
+console.log('[OK] Wallpaper Engine on-demand loop capture avoids Win10 display-capture yellow border fallback.');

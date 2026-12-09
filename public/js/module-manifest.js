@@ -34,6 +34,7 @@
     'js/modules/02-visual/04-visual-settings-persistence.js',
     'js/modules/02-visual/05-lyrics-fonts-texture.js',
     'js/modules/02-visual/06-custom-background-colorlab.js',
+    'js/modules/02-visual/06b-wallpaper-stage-backdrop.js',
     'js/modules/02-visual/07-lyrics-palette-text-utils.js',
     'js/modules/02-visual/08-lyrics-display-modes.js',
     'js/modules/02-visual/09-lyrics-payloads.js',

@@ -34,6 +34,10 @@ contextBridge.exposeInMainWorld('desktopWindow', {
   updateWallpaperEngineVisualSettings: (payload) => ipcRenderer.send('mineradio-wallpaper-engine-visual-settings', payload || {}),
   reportWallpaperEnginePointerActivity: (payload) => ipcRenderer.send('mineradio-wallpaper-engine-pointer-activity', payload || {}),
   stopWallpaperEngineScene: (payload) => ipcRenderer.invoke('mineradio-wallpaper-engine-stop-scene', payload || {}),
+  startWallpaperEngineLoopRecord: (payload) => ipcRenderer.invoke('mineradio-wallpaper-engine-record-loop-start', payload || {}),
+  saveWallpaperEngineLoopRecord: (payload) => ipcRenderer.invoke('mineradio-wallpaper-engine-record-loop-save', payload || {}),
+  cancelWallpaperEngineLoopRecord: (payload) => ipcRenderer.invoke('mineradio-wallpaper-engine-record-loop-cancel', payload || {}),
+  deleteWallpaperEngineLoopRecord: (id) => ipcRenderer.invoke('mineradio-wallpaper-engine-delete-loop', String(id || '')),
   onWallpaperEngineHostBoundsChanged: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const listener = (_event, payload) => callback(payload || {});
@@ -103,6 +107,7 @@ contextBridge.exposeInMainWorld('desktopWindow', {
     ipcRenderer.on('mineradio-global-hotkey', listener);
     return () => ipcRenderer.removeListener('mineradio-global-hotkey', listener);
   },
+  updateTaskbarPlaybackState: (payload) => ipcRenderer.send('mineradio-taskbar-playback-state', payload || {}),
   setDesktopLyricsEnabled: (enabled, payload) => ipcRenderer.invoke('mineradio-desktop-lyrics-set-enabled', !!enabled, payload || {}),
   updateDesktopLyrics: (payload) => ipcRenderer.invoke('mineradio-desktop-lyrics-update', payload || {}),
   onDesktopLyricsLockState: (callback) => {

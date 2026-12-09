@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const http = require('http');
 const https = require('https');
 const path = require('path');
+const { httpRequestText } = require('./http-util');
 
 const QISHUI_API_BASE = (process.env.QISHUI_API_BASE || 'https://open.douyin.com').replace(/\/+$/, '');
 const QISHUI_RELATED_MEDIA_PATH = '/api/luna/v1/platform/feed/related-media/';
@@ -220,52 +221,12 @@ function requestJsonWithMeta(targetUrl, opts, body) {
 
 function requestTextWithMeta(targetUrl, opts, body) {
   opts = opts || {};
-  return new Promise((resolve, reject) => {
-    const u = new URL(targetUrl);
-    const lib = u.protocol === 'https:' ? https : http;
-    let deadline;
-    const fail = error => {
-      clearTimeout(deadline);
-      reject(error);
-    };
-    const req = lib.request(u, {
-      method: opts.method || 'GET',
-      headers: opts.headers || {},
-    }, response => {
-      const chunks = [];
-      response.on('data', chunk => chunks.push(chunk));
-      response.on('error', fail);
-      response.on('aborted', () => fail(new Error('汽水接口响应中断，请重试。')));
-      response.on('end', () => {
-        clearTimeout(deadline);
-        const text = Buffer.concat(chunks).toString('utf8');
-        if (response.statusCode >= 400) {
-          const err = new Error('HTTP ' + response.statusCode);
-          err.statusCode = response.statusCode;
-          err.body = text;
-          err.headers = response.headers || {};
-          reject(err);
-          return;
-        }
-        resolve({ text, headers: response.headers || {}, statusCode: response.statusCode });
-      });
-    });
-    // A wall-clock deadline also covers DNS/TLS and a response that keeps
-    // trickling bytes; socket inactivity alone cannot bound a playback attempt.
-    deadline = setTimeout(() => {
-      const error = new Error('汽水接口请求超时，请稍后重试。');
-      error.code = 'QISHUI_REQUEST_TIMEOUT';
-      req.destroy(error);
-      fail(error);
-    }, Number(opts.timeoutMs) || 7000);
-    req.on('error', fail);
-    try {
-      if (body) req.write(body);
-      req.end();
-    } catch (error) {
-      fail(error);
-    }
-  });
+  return httpRequestText(targetUrl, Object.assign({}, opts, {
+    timeoutMs: Number(opts.timeoutMs) || 7000,
+    timeoutMessage: '汽水接口请求超时，请稍后重试。',
+    timeoutCode: 'QISHUI_REQUEST_TIMEOUT',
+    abortedMessage: '汽水接口响应中断，请重试。',
+  }), body);
 }
 
 function urlWithParams(baseUrl, params) {

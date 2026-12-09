@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const http = require('http');
 const https = require('https');
+const { httpRequestText, parseCookieString } = require('./http-util');
 
 const KUGOU_SEARCH_URL = 'https://songsearch.kugou.com/song_search_v2';
 const KUGOU_PLAY_MOBILE = 'https://m.kugou.com/app/i/getSongInfo.php';
@@ -135,43 +136,11 @@ const KUGOU_QUALITY_CHAIN = [
 
 function requestText(targetUrl, opts, body) {
   opts = opts || {};
-  return new Promise((resolve, reject) => {
-    const u = new URL(targetUrl);
-    const lib = u.protocol === 'https:' ? https : http;
-    let deadline;
-    const finish = (error, value) => {
-      clearTimeout(deadline);
-      if (error) reject(error);
-      else resolve(value);
-    };
-    const req = lib.request(u, {
-      method: opts.method || 'GET',
-      headers: opts.headers || {},
-    }, response => {
-      const chunks = [];
-      response.on('data', chunk => chunks.push(chunk));
-      response.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        if (response.statusCode >= 400) {
-          const err = new Error('HTTP ' + response.statusCode);
-          err.statusCode = response.statusCode;
-          err.body = text;
-          finish(err);
-          return;
-        }
-        finish(null, text);
-      });
-      response.on('error', error => finish(error));
-      response.on('aborted', () => finish(new Error('Response aborted')));
-    });
-    const timeoutMs = Math.max(250, Number(opts.timeoutMs) || 12000);
-    deadline = setTimeout(() => req.destroy(new Error('Request timeout')), timeoutMs);
-    if (typeof deadline.unref === 'function') deadline.unref();
-    req.setTimeout(timeoutMs, () => req.destroy(new Error('Request timeout')));
-    req.on('error', error => finish(error));
-    if (body) req.write(body);
-    req.end();
-  });
+  return httpRequestText(targetUrl, Object.assign({}, opts, {
+    timeoutMs: Math.max(250, Number(opts.timeoutMs) || 12000),
+    abortedMessage: 'Response aborted',
+    unrefDeadline: true,
+  }), body).then(meta => meta.text);
 }
 
 async function requestJson(targetUrl, opts, body) {
@@ -272,18 +241,6 @@ function kugouCoverUrl(raw, size) {
   if (!url) return '';
   const px = size || 240;
   return url.replace(/\{size\}/g, String(px));
-}
-
-function parseCookieString(cookie) {
-  const out = {};
-  String(cookie || '').split(';').forEach(part => {
-    const idx = part.indexOf('=');
-    if (idx <= 0) return;
-    const key = part.slice(0, idx).trim();
-    const value = part.slice(idx + 1).trim();
-    if (key) out[key] = value;
-  });
-  return out;
 }
 
 function kugouCookieObject(cookie) {
@@ -2503,6 +2460,7 @@ module.exports = {
   extractKugouAuth,
   buildKugouRequestCookie,
   kugouAudioReferer,
+  parseCookieString,
   mapKugouSearchItem,
   _test: {
     pickKugouPlayUrl,

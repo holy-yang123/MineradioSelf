@@ -192,3 +192,9 @@
 - Wallpaper Engine DWM Scene 普通最小化后允许 resident 驻留，恢复时只同步 renderer 状态和必要玻璃采样，不得默认 stop/start native Scene。真正 hide、托盘、退出仍要走清理路径。
 - 完整桌面实验功能的 native 图标守护恢复必须有熔断。短时间连续失败时自动退出实验模式并回到普通窗口，不能为了自恢复造成用户屏幕快速频闪。
 - 摄像头交互权限只允许一次性、受信任、video-only grant；失败后必须清理半初始化对象，避免后台残留摄像头、MediaPipe 或定时器。
+
+### 2026-12-09 - 全内嵌 3D 舞台壁纸幕布与按需循环录制边界
+
+- Wallpaper Engine 日常播放改为 100% 全内嵌单窗口 3D 舞台幕布渲染（`06b-wallpaper-stage-backdrop.js`），零常驻外部贴背窗口、零 60ms 追位轮询、零常驻 60fps 玻璃录屏采样；未启用壁纸时 0 draw call。
+- 动态视频壁纸通过 `requestVideoFrameCallback` 按实际新解码帧更新 WebGL 纹理，最小化或页面隐藏时立即暂停视频与动画，恢复时无缝续播且不重启任何外部进程。
+- Scene（`.pkg`/`.pak`）默认秒开 3D 动效预览；按需录制的 10 秒循环 WebM 仅在用户主动触发时临时启动 WE 并使用 `sourceIdOnly: true` 采集，录完或取消后立即销毁 WE 窗口与会话，本地循环计入缓存统计并支持一键删除。

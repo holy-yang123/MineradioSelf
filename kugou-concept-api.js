@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const http = require('http');
 const https = require('https');
 const QRCode = require('qrcode');
+const { httpRequestText, parseCookieString } = require('./http-util');
 const {
   KUGOU_PLATFORM_LITE,
   extractKugouAuth,
@@ -11,7 +12,6 @@ const {
   buildKugouRequestCookie,
   kugouCookieHasLogin,
   kugouCookieHasPlayback,
-  parseCookieString,
   handleKugouUserPlaylists,
   handleKugouPlaylistTracks,
   handleKugouSongUrl,
@@ -42,31 +42,10 @@ function signatureWebParams(params) {
 
 function requestText(targetUrl, opts) {
   opts = opts || {};
-  return new Promise((resolve, reject) => {
-    const u = new URL(targetUrl);
-    const lib = u.protocol === 'https:' ? https : http;
-    const req = lib.request(u, {
-      method: opts.method || 'GET',
-      headers: Object.assign({}, KUGOU_HEADERS, opts.headers || {}),
-    }, (response) => {
-      const chunks = [];
-      response.on('data', (chunk) => chunks.push(chunk));
-      response.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        if (response.statusCode >= 400) {
-          const err = new Error('HTTP ' + response.statusCode);
-          err.statusCode = response.statusCode;
-          err.body = text;
-          reject(err);
-          return;
-        }
-        resolve(text);
-      });
-    });
-    req.setTimeout(Math.max(250, Number(opts.timeoutMs) || 12000), () => req.destroy(new Error('Request timeout')));
-    req.on('error', reject);
-    req.end();
-  });
+  return httpRequestText(targetUrl, Object.assign({}, opts, {
+    headers: Object.assign({}, KUGOU_HEADERS, opts.headers || {}),
+    timeoutMs: Math.max(250, Number(opts.timeoutMs) || 12000),
+  })).then(meta => meta.text);
 }
 
 async function requestJson(targetUrl, opts) {

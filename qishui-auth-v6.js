@@ -10,6 +10,7 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
+const { parseCookieString } = require('./http-util');
 const { BrowserWindow, app, session } = require('electron');
 const QRCode = require('qrcode');
 
@@ -115,15 +116,6 @@ function officialScanUrl(indexUrl, computerName) {
   target.searchParams.set('os', 'Windows');
   target.searchParams.set('computer_name', computerName || 'Windows-PC');
   return target.toString().replace(/\+/g, '%20');
-}
-
-function parseCookieString(raw) {
-  const result = {};
-  String(raw || '').split(';').forEach(pair => {
-    const index = pair.indexOf('=');
-    if (index > 0) result[pair.slice(0, index).trim()] = pair.slice(index + 1).trim();
-  });
-  return result;
 }
 
 function buildCookieString(values) {

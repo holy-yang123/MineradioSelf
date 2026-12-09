@@ -1111,3 +1111,14 @@ if (typeof window.closeWallpaperEngineProjectDetails !== 'function') {
     if (modal && typeof closeModalMotion === 'function') closeModalMotion(modal);
   };
 }
+['applyWallpaperEngineStagePreset', 'setWallpaperEngineVisualSetting', 'toggleWallpaperEngineLoopRecording', 'deleteWallpaperEngineSceneLoop', 'deactivateWallpaperEngineBackground'].forEach(function (fnName) {
+  if (typeof window[fnName] === 'function') return;
+  window[fnName] = async function wallpaperEngineLazyProxy(...args) {
+    if (typeof window.ensureMineradioFeatureLoaded === 'function') {
+      await window.ensureMineradioFeatureLoaded('wallpaperLibrary');
+    }
+    if (typeof window[fnName] === 'function' && window[fnName] !== wallpaperEngineLazyProxy) {
+      return window[fnName](...args);
+    }
+  };
+});

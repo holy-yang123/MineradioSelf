@@ -191,6 +191,21 @@ function playbackTransitionHasAudibleNextDeck() {
 function bindPlaybackProgressEvents(audioEl) {
   if (!audioEl || audioEl._mineradioProgressBound) return;
   audioEl._mineradioProgressBound = true;
+  // 任务栏进度/缩略图按钮状态推送（Electron 环境专用，500ms 节流）
+  var taskbarLastPushAt = 0;
+  function pushTaskbarPlaybackState(force) {
+    if (typeof getDesktopWindowApi !== 'function') return;
+    var api = getDesktopWindowApi();
+    if (!api || typeof api.updateTaskbarPlaybackState !== 'function') return;
+    var now = Date.now();
+    if (!force && now - taskbarLastPushAt < 500) return;
+    taskbarLastPushAt = now;
+    api.updateTaskbarPlaybackState({
+      playing: audioEl === audio && !audioEl.paused && !audioEl.ended,
+      currentTime: Number(audioEl.currentTime) || 0,
+      duration: Number(audioEl.duration) || 0,
+    });
+  }
   ['loadedmetadata', 'durationchange', 'timeupdate', 'seeked', 'play', 'pause', 'emptied'].forEach(function (name) {
     audioEl.addEventListener(name, updatePlaybackProgressUi);
   });
@@ -200,6 +215,10 @@ function bindPlaybackProgressEvents(audioEl) {
   });
   audioEl.addEventListener('timeupdate', function () {
     if (typeof tickCuefieldAutoMix === 'function') tickCuefieldAutoMix();
+  });
+  audioEl.addEventListener('timeupdate', function () { pushTaskbarPlaybackState(false); });
+  ['play', 'pause', 'ended', 'emptied', 'seeked', 'loadedmetadata', 'durationchange'].forEach(function (name) {
+    audioEl.addEventListener(name, function () { pushTaskbarPlaybackState(true); });
   });
   ['play', 'playing', 'pause', 'ended', 'emptied', 'abort', 'error'].forEach(function (name) {
     audioEl.addEventListener(name, function () {

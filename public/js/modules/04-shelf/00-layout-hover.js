@@ -240,7 +240,6 @@ function setShelfPinnedOpen(open, immediate, persist) {
 }
 function clearShelfPreviewOnPointerExit(e) {
   if (!shelfManager || !shelfManager.getMode || shelfManager.getMode() !== 'side') return;
-  var keepQueueFocus = typeof isFullscreenPlaylistQueueFocusLockedAtEdge === 'function' && isFullscreenPlaylistQueueFocusLockedAtEdge(e);
   var hasContent = shelfManager.hasOpenContent && shelfManager.hasOpenContent();
   updateShelfHoverCueFromPointer(null);
   shelfHoverCue.target = 0;
@@ -252,7 +251,7 @@ function clearShelfPreviewOnPointerExit(e) {
   if (hasContent && shelfManager.closeContent) safeShelfCloseContent('shelf-mode-reset');
   if (shelfPinnedOpen) setShelfPinnedOpen(false, true);
   shelfVisibility = 0;
-  if (typeof setFocusZone === 'function') setFocusZone(keepQueueFocus ? 'queue' : null, keepQueueFocus);
+  if (typeof setFocusZone === 'function') setFocusZone(null, false);
 }
 function suppressShelfPreviewForPlaybackSwitch() {
   if (!shelfManager || !shelfManager.getMode || shelfManager.getMode() !== 'side') return;

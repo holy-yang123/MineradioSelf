@@ -5,6 +5,9 @@ function refreshMainRendererViewport(reason) {
     camera.updateProjectionMatrix();
   }
   applyRendererPowerMode();
+  if (window.MineradioWallpaperBackdrop && typeof MineradioWallpaperBackdrop.handleResize === 'function') {
+    MineradioWallpaperBackdrop.handleResize(innerWidth, innerHeight);
+  }
   if (typeof requestStageLyricCameraSnap === 'function' && (desktopRuntimeState.fullscreen || document.fullscreenElement)) {
     requestStageLyricCameraSnap(reason === 'resize' ? 4 : 10);
   }

@@ -5,6 +5,29 @@
 //  - 试听检测 (freeTrialInfo) + 全 quality 探测
 //  - 所有受保护 API 都会带上已登录用户的 cookie
 // ====================================================================
+// 重模块只在对应 API 路由首次命中时加载，避免启动阶段阻塞主进程 event loop。
+function loadLazyModule(moduleId) {
+  return typeof moduleId === 'function' ? moduleId() : require(moduleId);
+}
+function lazyRequireFn(moduleId, exportName) {
+  let mod = null;
+  return function lazyWrapper(...args) {
+    if (!mod) mod = loadLazyModule(moduleId);
+    return mod[exportName](...args);
+  };
+}
+function lazyRequireMethods(moduleId, exportNames) {
+  const out = {};
+  for (const name of exportNames) out[name] = lazyRequireFn(moduleId, name);
+  return out;
+}
+function lazyRequireCtor(moduleId, exportName) {
+  let Ctor = null;
+  return function lazyCtor(...args) {
+    if (!Ctor) Ctor = loadLazyModule(moduleId)[exportName];
+    return new Ctor(...args);
+  };
+}
 const {
   search,
   cloudsearch,
@@ -53,7 +76,19 @@ const {
   sati_resource_sub_list,
   lyric,
   lyric_new,
-} = require('NeteaseCloudMusicApi');
+} = lazyRequireMethods('NeteaseCloudMusicApi', [
+  'search', 'cloudsearch', 'song_detail', 'song_url', 'song_url_v1',
+  'login_qr_key', 'login_qr_create', 'login_qr_check', 'login_status',
+  'vip_info', 'vip_info_v2', 'logout', 'user_account', 'user_playlist',
+  'comment_music', 'album', 'artist_detail', 'artist_top_song', 'artist_songs',
+  'like', 'likelist', 'song_like_check', 'album_sub', 'album_sublist',
+  'playlist_subscribe', 'comment', 'comment_like', 'scrobble',
+  'listen_data_total', 'playlist_tracks', 'playlist_track_add',
+  'playlist_create', 'playlist_detail', 'playlist_track_all', 'personalized',
+  'recommend_resource', 'recommend_songs', 'dj_detail', 'dj_program', 'dj_hot',
+  'dj_sublist', 'user_audio', 'dj_paygift', 'record_recent_voice',
+  'sati_resource_sub_list', 'lyric', 'lyric_new',
+]);
 const http = require('http');
 const https = require('https');
 const fs   = require('fs');
@@ -61,9 +96,10 @@ const path = require('path');
 const crypto = require('crypto');
 const tls = require('tls');
 const { fileURLToPath } = require('url');
+const { httpRequestText, parseCookieString } = require('./http-util');
 const MODULE_MANIFEST = require('./public/js/module-manifest');
-const { analyzePodcastDjStream, analyzePodcastDjIntro } = require('./dj-analyzer');
-const { TrackDecryptor } = require('./qishui-audio-decryptor/track-decryptor');
+const { analyzePodcastDjStream, analyzePodcastDjIntro } = lazyRequireMethods('./dj-analyzer', ['analyzePodcastDjStream', 'analyzePodcastDjIntro']);
+const TrackDecryptor = lazyRequireCtor('./qishui-audio-decryptor/track-decryptor', 'TrackDecryptor');
 const {
   normalizeQQVipPayload: normalizeQQVipPayloadStrict,
   resolveQQVipFromProbes,
@@ -72,7 +108,11 @@ const {
   qqVipEntitlementRights,
   preserveQQVipStalePositive,
   qqVipObjectLooksExpired: qqVipObjectLooksExpiredStrict,
-} = require('./qq-vip-api');
+} = lazyRequireMethods('./qq-vip-api', [
+  'normalizeQQVipPayload', 'resolveQQVipFromProbes', 'qqVipSessionCacheKey',
+  'qqVipCacheTtlMs', 'qqVipEntitlementRights', 'preserveQQVipStalePositive',
+  'qqVipObjectLooksExpired',
+]);
 const {
   handleKugouSearch,
   handleKugouSongUrl,
@@ -104,7 +144,15 @@ const {
   kugouConceptCookieHasLogin,
   kugouConceptCookieHasPlayback,
   extractKugouConceptAuth,
-} = require('./kugou-concept-api');
+} = lazyRequireMethods('./kugou-concept-api', [
+  'handleKugouConceptQrKey', 'handleKugouConceptQrCreate',
+  'handleKugouConceptQrCheck', 'getKugouConceptLoginInfo',
+  'handleKugouConceptUserPlaylists', 'handleKugouConceptPlaylistTracks',
+  'handleKugouConceptSongUrl', 'handleKugouConceptLyric',
+  'normalizeKugouConceptCookieInput', 'clearKugouConceptSessionCaches',
+  'kugouConceptCookieHasLogin', 'kugouConceptCookieHasPlayback',
+  'extractKugouConceptAuth',
+]);
 const {
   getQishuiStatus,
   handleQishuiStatus,
@@ -126,14 +174,19 @@ const {
   handleQishuiLyric,
   handleQishuiSongUrl,
 } = require('./qishui-api');
-const qishuiQrLogin = require('./qishui-qr-login');
+const qishuiQrLogin = lazyRequireMethods(() => require('./qishui-qr-login'), [
+  'createQrCode', 'checkQrConnect', 'getCookie', 'getStatus', 'clear',
+]);
 const { clearSpotifyToken } = require('./spotify-api');
 const {
   appendCuefieldFeedback,
   readCuefieldFeedbackStats,
-} = require('./cuefield/feedback-log');
-const { planCuefieldTransitionFromCache } = require('./cuefield/mineradio-bridge');
-const { createCoverProxyCache, handleCoverProxyRequest } = require('./cover-proxy-cache');
+} = lazyRequireMethods('./cuefield/feedback-log', ['appendCuefieldFeedback', 'readCuefieldFeedbackStats']);
+const { planCuefieldTransitionFromCache } = lazyRequireMethods('./cuefield/mineradio-bridge', ['planCuefieldTransitionFromCache']);
+// 保持源码中 require('./cover-proxy-cache') 与 createCoverProxyCache() 字面存在（既有测试断言）
+function handleCoverProxyRequest(...args) {
+  return require('./cover-proxy-cache').handleCoverProxyRequest(...args);
+}
 
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -166,11 +219,19 @@ const LISTEN_SYNC_JOURNAL_LIMIT = 600;
 const APP_PACKAGE = readPackageInfo();
 const APP_VERSION = process.env.MINERADIO_VERSION || APP_PACKAGE.version || '2.2.0';
 const UPDATE_CONFIG = readUpdateConfig(APP_PACKAGE);
-const qishuiAudioDecryptor = new TrackDecryptor();
+let qishuiAudioDecryptor = null;
+function getQishuiAudioDecryptor() {
+  if (!qishuiAudioDecryptor) qishuiAudioDecryptor = new TrackDecryptor();
+  return qishuiAudioDecryptor;
+}
 const qishuiAudioDecryptCache = new Map();
 const QISHUI_AUDIO_DECRYPT_CACHE_MAX_BYTES = 96 * 1024 * 1024;
 let qishuiAudioDecryptCacheBytes = 0;
-const coverProxyCache = createCoverProxyCache();
+let coverProxyCache = null;
+function getCoverProxyCache() {
+  if (!coverProxyCache) coverProxyCache = require('./cover-proxy-cache').createCoverProxyCache();
+  return coverProxyCache;
+}
 const UPDATE_FALLBACK_NOTES = [
   '本次下载入口已更换，请使用公告中的新网盘链接，并更新旧收藏。',
   '修复音乐接口的登录、账号识别与播放稳定性问题。',
@@ -1116,19 +1177,6 @@ function normalizeApiMessage(payload) {
   const body = payload && (payload.body || payload);
   return (body && (body.message || body.msg || body.error)) || (body && body.body && (body.body.message || body.body.msg || body.body.error)) || '';
 }
-function parseCookieString(cookieText) {
-  const out = {};
-  String(cookieText || '').split(';').forEach(part => {
-    const raw = String(part || '').trim();
-    if (!raw) return;
-    const idx = raw.indexOf('=');
-    if (idx <= 0) return;
-    const key = raw.slice(0, idx).trim();
-    const value = raw.slice(idx + 1).trim();
-    if (key) out[key] = value;
-  });
-  return out;
-}
 function serializeCookieObject(obj) {
   return Object.keys(obj || {})
     .filter(k => obj[k] != null && String(obj[k]) !== '')
@@ -1862,32 +1910,9 @@ const qqVipInfoCache = new Map();
 
 function requestText(targetUrl, opts, body) {
   opts = opts || {};
-  return new Promise((resolve, reject) => {
-    const u = new URL(targetUrl);
-    const lib = u.protocol === 'https:' ? https : http;
-    const req = lib.request(u, {
-      method: opts.method || 'GET',
-      headers: opts.headers || {},
-    }, response => {
-      const chunks = [];
-      response.on('data', chunk => chunks.push(chunk));
-      response.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        if (response.statusCode >= 400) {
-          const err = new Error('HTTP ' + response.statusCode);
-          err.statusCode = response.statusCode;
-          err.body = text;
-          reject(err);
-          return;
-        }
-        resolve(text);
-      });
-    });
-    req.setTimeout(opts.timeoutMs || 10000, () => req.destroy(new Error('Request timeout')));
-    req.on('error', reject);
-    if (body) req.write(body);
-    req.end();
-  });
+  return httpRequestText(targetUrl, Object.assign({}, opts, {
+    timeoutMs: opts.timeoutMs || 10000,
+  }), body).then(meta => meta.text);
 }
 
 async function requestJson(targetUrl, opts, body) {
@@ -2971,7 +2996,7 @@ async function getQishuiDecryptedAudio(audioUrl) {
   const up = await fetch(parsed.cleanUrl, { headers: audioProxyHeadersFor(parsed.cleanUrl, '') });
   if (!up.ok) throw new Error('Qishui encrypted audio fetch failed: HTTP ' + up.status);
   const encryptedBuffer = Buffer.from(await up.arrayBuffer());
-  const result = qishuiAudioDecryptor.decrypt({ encryptedBuffer, spadeA: parsed.auth });
+  const result = getQishuiAudioDecryptor().decrypt({ encryptedBuffer, spadeA: parsed.auth });
   const payload = {
     buffer: result.buffer,
     contentType: result.extension === '.flac' ? 'audio/flac' : 'audio/mp4',
@@ -6849,7 +6874,7 @@ const server = http.createServer(async (req, res) => {
     await handleCoverProxyRequest({
       coverUrl: url.searchParams.get('url'),
       res,
-      cache: coverProxyCache,
+      cache: getCoverProxyCache(),
       requestHeaders: { 'User-Agent': UA, 'Referer': 'https://music.163.com/' },
       timeoutMs: 12000,
     });

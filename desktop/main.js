@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, screen, session, globalShortcut, dialog, Tray, Menu, protocol, desktopCapturer, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, screen, session, globalShortcut, dialog, Tray, Menu, protocol, desktopCapturer, powerMonitor, nativeImage } = require('electron');
 const net = require('net');
 const http = require('http');
 const path = require('path');
@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 const systemMemory = require('./system-memory');
 const { ensureWinNativeHelper, formatMousePollerBoundsCommand } = require('./win-native-helper');
+const { createTaskbarControls, registerMediaKeyShortcuts } = require('./taskbar-controls');
 const {
   WallpaperEngineLibrary,
   registerWallpaperEngineScheme,
@@ -166,7 +167,13 @@ systemMemory.setNativeTempPath(NATIVE_HELPER_TEMP_PATH);
 const localMusicLibrary = new LocalMusicLibrary({ userDataPath: STABLE_USER_DATA_PATH });
 const builtInPlaylistLibrary = new BuiltInPlaylistLibrary({ userDataPath: STABLE_USER_DATA_PATH });
 const localMusicImportCapabilities = new Map();
-const wallpaperEngineLibrary = new WallpaperEngineLibrary({ userDataPath: STABLE_USER_DATA_PATH });
+const WALLPAPER_ENGINE_RECORDED_LOOPS_DIR = path.join(NATIVE_HELPER_TEMP_PATH, 'wallpaper-engine-recorded-loops-v2');
+const LEGACY_WALLPAPER_ENGINE_RECORDED_LOOPS_DIR = path.join(NATIVE_HELPER_TEMP_PATH, 'wallpaper-engine-recorded-loops');
+fs.promises.rm(LEGACY_WALLPAPER_ENGINE_RECORDED_LOOPS_DIR, { recursive: true, force: true }).catch(() => {});
+const wallpaperEngineLibrary = new WallpaperEngineLibrary({
+  userDataPath: STABLE_USER_DATA_PATH,
+  recordedLoopPath: WALLPAPER_ENGINE_RECORDED_LOOPS_DIR,
+});
 const wallpaperEngineRuntime = new WallpaperEngineRuntime({
   library: wallpaperEngineLibrary,
   desktopCapturer,
@@ -398,13 +405,16 @@ async function cacheSettingsSnapshot() {
   const activeNativePath = NATIVE_HELPER_TEMP_PATH;
   const wallpaperEnginePath = path.join(settings.nativePath, 'wallpaper-engine-muted-package-cache');
   const activeWallpaperEnginePath = path.join(activeNativePath, 'wallpaper-engine-muted-package-cache');
-  const [lyricsBytes, chromiumBytes, beatmapsBytes, wallpaperEngineBytes, userDataBytes] = await Promise.all([
+  const activeWallpaperLoopsPath = WALLPAPER_ENGINE_RECORDED_LOOPS_DIR;
+  const [lyricsBytes, chromiumBytes, beatmapsBytes, wallpaperEngineMutedBytes, wallpaperEngineLoopBytes, userDataBytes] = await Promise.all([
     directoryUsageBytes(settings.lyricsPath),
     directoryUsageBytes(currentChromiumPath),
     directoryUsageBytes(activeBeatmapsPath),
     directoryUsageBytes(activeWallpaperEnginePath),
+    directoryUsageBytes(activeWallpaperLoopsPath),
     directoryUsageBytes(app.getPath('userData')),
   ]);
+  const wallpaperEngineBytes = wallpaperEngineMutedBytes + wallpaperEngineLoopBytes;
   const chromiumRestartRequired = path.resolve(desiredChromiumPath) !== path.resolve(currentChromiumPath);
   const beatmapsRestartRequired = path.resolve(settings.beatmapsPath) !== path.resolve(activeBeatmapsPath);
   const nativeRestartRequired = path.resolve(settings.nativePath) !== path.resolve(activeNativePath);
@@ -824,12 +834,8 @@ function broadcastDesktopWallpaperStatus(status) {
 }
 
 function wallpaperEngineProvidesDesktopBackdrop() {
-  const status = wallpaperEngineRuntime.getStatus();
-  return !!(status && status.active === true
-    && status.captureMode === 'dwm-thumbnail'
-    && status.dwmSurfaceReady === true
-    && status.dwmSurfaceActive === true
-    && Number(status.dwmSurfaceWindowId) > 0);
+  // 全内嵌 3D 舞台幕布架构下，壁纸始终在主窗口 WebGL 内部渲染，不再挂载外部 DWM 贴背层。
+  return false;
 }
 
 function clearWallpaperEngineCaptureGrant(sessionId = '') {
@@ -915,7 +921,7 @@ function isTrustedWallpaperEnginePreparationMediaPermission(webContents, origin,
   return isTrustedWallpaperEngineDisplayCapturePermission(webContents, origin, details);
 }
 
-async function prepareWallpaperEngineRendererCapture(sessionId, fps) {
+async function prepareWallpaperEngineRendererCapture(sessionId, fps, options = {}) {
   if (!mainWindow || mainWindow.isDestroyed() || !/^[a-f0-9]{24}$/i.test(String(sessionId || ''))) {
     return { ok: false, error: 'WALLPAPER_CAPTURE_RENDERER_UNAVAILABLE' };
   }
@@ -925,10 +931,13 @@ async function prepareWallpaperEngineRendererCapture(sessionId, fps) {
   if (!grant || grant.sessionId !== safeSessionId) return { ok: false, error: 'WALLPAPER_CAPTURE_GRANT_MISSING' };
   const safeSourceId = /^window:\d+:\d+$/.test(String(grant.sourceId || '')) ? String(grant.sourceId) : '';
   if (!safeSourceId) return { ok: false, error: 'WALLPAPER_CAPTURE_SOURCE_INVALID' };
+  const captureOptions = {
+    trustedCursorFreeSurface: options && options.trustedCursorFreeSurface === true,
+  };
   const script = `(() => {
     const prepare = window.__mineradioPrepareWallpaperEngineCapture;
     if (typeof prepare !== 'function') return { ok: false, error: 'WALLPAPER_CAPTURE_PREPARE_HANDLER_MISSING' };
-    return Promise.resolve(prepare(${JSON.stringify(safeSessionId)}, ${safeFps}, ${JSON.stringify(safeSourceId)}))
+    return Promise.resolve(prepare(${JSON.stringify(safeSessionId)}, ${safeFps}, ${JSON.stringify(safeSourceId)}, ${JSON.stringify(captureOptions)}))
       .then((value) => value && typeof value === 'object' ? value : { ok: false, error: 'WALLPAPER_CAPTURE_PREPARE_RESULT_INVALID' })
       .catch((error) => ({ ok: false, error: String(error && (error.message || error.name) || error || 'WALLPAPER_CAPTURE_PREPARE_FAILED').slice(0, 500) }));
   })()`;
@@ -1208,25 +1217,11 @@ function finishWallpaperEngineVisibleHostResume(win) {
 
 function suspendWallpaperEngineForHiddenHost(win, reason = 'hidden') {
   if (!win || win.isDestroyed()) return Promise.resolve({ ok: true, stopped: false });
-  const normalizedReason = String(reason || 'hidden').toLowerCase();
   const runtimeStatus = wallpaperEngineRuntime.getStatus();
-  if (/^minimi[sz]e(?:d)?$/.test(normalizedReason)
-    && runtimeStatus
-    && runtimeStatus.active === true
-    && runtimeStatus.captureMode === 'dwm-thumbnail'
-    && runtimeStatus.dwmSurfaceReady === true) {
-    // The DWM helper is an independent native surface and can remain resident
-    // while Chromium is minimized. Stopping it here discards Scene state and
-    // forces a visible reload on restore.
-    wallpaperEngineHostVisibilityResidentMinimized = true;
-    finishWallpaperEngineVisibleHostResume(win);
-    cancelWallpaperEngineHostBoundsRestart();
-    return Promise.resolve({
-      ok: true,
-      stopped: false,
-      preserved: true,
-      sessionId: String(runtimeStatus.sessionId || ''),
-    });
+  // 全内嵌模式下，日常听歌无任何外部 WE 进程；仅当存在临时录制会话时在隐藏/关闭阶段清理。
+  if (!runtimeStatus || runtimeStatus.active !== true) {
+    wallpaperEngineHostVisibilityResidentMinimized = false;
+    return Promise.resolve({ ok: true, stopped: false, embedded: true });
   }
   wallpaperEngineHostVisibilityResidentMinimized = false;
   if (wallpaperEngineHostVisibilitySuspended) {
@@ -1236,78 +1231,15 @@ function suspendWallpaperEngineForHiddenHost(win, reason = 'hidden') {
   wallpaperEngineHostVisibilityOperation += 1;
   finishWallpaperEngineVisibleHostResume(win);
   cancelWallpaperEngineHostBoundsRestart();
-  try {
-    win.webContents.send('mineradio-wallpaper-engine-host-bounds-changed', {
-      phase: 'prepare',
-      reason: String(reason || 'hidden'),
-    });
-  } catch (_) { }
   wallpaperEngineHostVisibilityStopPromise = stopWallpaperEngineRuntimeForRenderer(`host-${reason || 'hidden'}`);
   return wallpaperEngineHostVisibilityStopPromise;
 }
 
 function resumeWallpaperEngineForVisibleHost(win, reason = 'visible') {
-  const desktopMode = fullDesktopModeRuntime.getStatus('wallpaper-engine-visible-host');
-  if (appQuitting || (desktopMode.enabled === true
-    && (desktopMode.interactive !== true || desktopMode.phase !== 'interactive'))) return;
-  if (!wallpaperEngineHostVisibilitySuspended) {
-    if (!wallpaperEngineHostVisibilityResidentMinimized) return;
-    wallpaperEngineHostVisibilityResidentMinimized = false;
-    const residentStatus = wallpaperEngineRuntime.getStatus();
-    if (!residentStatus || residentStatus.active !== true || residentStatus.captureMode !== 'dwm-thumbnail') return;
-    setMainWindowBackgroundThrottling(win, false);
-    syncWallpaperEngineDesktopIconLayering(`resident-${reason || 'visible'}`).catch(() => false);
-    const notifyResident = () => {
-      if (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized()) return;
-      try {
-        win.webContents.send('mineradio-wallpaper-engine-host-bounds-changed', {
-          phase: 'resident',
-          reason: String(reason || 'visible'),
-          sessionId: String(residentStatus.sessionId || ''),
-          forceVisibleHost: true,
-        });
-      } catch (_) { }
-    };
-    setTimeout(notifyResident, 80);
-    setTimeout(notifyResident, 420);
-    setTimeout(() => finishWallpaperEngineVisibleHostResume(win), 900);
-    return;
-  }
+  if (!wallpaperEngineHostVisibilitySuspended && !wallpaperEngineHostVisibilityResidentMinimized) return;
   wallpaperEngineHostVisibilitySuspended = false;
-  wallpaperEngineHostVisibilityResumePending = true;
-  const visibilityOperation = ++wallpaperEngineHostVisibilityOperation;
-  const forceVisibleHost = /^full-desktop-/i.test(String(reason || ''));
-  // Electron's background-throttling switch also controls Page Visibility.
-  // Temporarily disabling it makes a newly shown tray/minimized window visible
-  // to Chromium before we ask the renderer to create the WE capture stream.
-  setMainWindowBackgroundThrottling(win, false);
-  if (wallpaperEngineHostVisibilityResumeTimer) clearTimeout(wallpaperEngineHostVisibilityResumeTimer);
-  wallpaperEngineHostVisibilityResumeTimer = setTimeout(() => {
-    finishWallpaperEngineVisibleHostResume(win);
-  }, WALLPAPER_ENGINE_HOST_RESUME_TIMEOUT_MS);
-  const notifyRestart = () => {
-    if (wallpaperEngineHostVisibilityOperation !== visibilityOperation
-      || wallpaperEngineHostVisibilitySuspended
-      || !win
-      || win.isDestroyed()
-      || !win.isVisible()
-      || win.isMinimized()) return;
-    try {
-      win.webContents.send('mineradio-wallpaper-engine-host-bounds-changed', {
-        phase: 'restart',
-        reason: String(reason || 'visible'),
-        forceVisibleHost,
-      });
-    } catch (_) { }
-  };
-  const stopped = wallpaperEngineHostVisibilityStopPromise;
-  Promise.resolve(stopped).catch(() => null).finally(() => {
-    if (wallpaperEngineHostVisibilityStopPromise === stopped) wallpaperEngineHostVisibilityStopPromise = null;
-    if (wallpaperEngineHostVisibilityOperation !== visibilityOperation || wallpaperEngineHostVisibilitySuspended) return;
-    setTimeout(notifyRestart, 80);
-    setTimeout(notifyRestart, 420);
-    setTimeout(notifyRestart, 1100);
-  });
+  wallpaperEngineHostVisibilityResidentMinimized = false;
+  finishWallpaperEngineVisibleHostResume(win);
 }
 
 function fullDesktopIconLayeringDesired(reason = '') {
@@ -1531,127 +1463,8 @@ async function reconcileFullDesktopMode(reason = 'display-change') {
 }
 
 function scheduleWallpaperEngineHostBoundsRestart(win, reason = 'bounds-changed') {
-  if (!win || win.isDestroyed()) return;
-  const status = wallpaperEngineRuntime.getStatus();
-  // The DWM surface helper follows the authoritative host HWND and resizes the
-  // source in place. Restarting the Scene here would discard native parallax
-  // state and reintroduce the old capture-only lifecycle on every drag.
-  if (status && status.active === true && status.captureMode === 'dwm-thumbnail') return;
-  if (!wallpaperEngineHostBoundsRestartPending && (!status || status.active !== true)) return;
-  let job = wallpaperEngineHostBoundsStopPromise;
-  if (job && job.started === true) {
-    // A second movement after the settled restart began is handled once the new
-    // capture ACK arrives. Continuous native dragging never reaches this branch
-    // because the real debounce below is reset on every move/resize event.
-    wallpaperEngineHostBoundsFollowupReason = String(reason || 'bounds-changed').slice(0, 80);
-    return;
-  }
-  if (!job) {
-    wallpaperEngineHostBoundsRestartPending = true;
-    job = {
-      boundsOperation: ++wallpaperEngineHostBoundsOperation,
-      captureOperation: 0,
-      sessionId: String(status && status.sessionId || ''),
-      reason: String(reason || 'bounds-changed').slice(0, 80),
-      started: false,
-      promise: null,
-    };
-    wallpaperEngineHostBoundsStopPromise = job;
-  } else {
-    job.reason = String(reason || job.reason || 'bounds-changed').slice(0, 80);
-  }
-  if (wallpaperEngineHostBoundsRestartTimer) clearTimeout(wallpaperEngineHostBoundsRestartTimer);
-  wallpaperEngineHostBoundsRestartTimer = setTimeout(() => {
-    wallpaperEngineHostBoundsRestartTimer = null;
-    if (wallpaperEngineHostBoundsStopPromise !== job || job.started === true) return;
-    const currentBeforePrepare = wallpaperEngineRuntime.getStatus();
-    if (!currentBeforePrepare || currentBeforePrepare.active !== true
-      || String(currentBeforePrepare.sessionId || '') !== job.sessionId) {
-      wallpaperEngineHostBoundsStopPromise = null;
-      wallpaperEngineHostBoundsRestartPending = false;
-      return;
-    }
-    job.started = true;
-    job.captureOperation = ++wallpaperEngineCaptureOperation;
-    clearWallpaperEngineCaptureGrant();
-    job.promise = prepareWallpaperEngineRendererHostBoundsFrame(job.sessionId, job.reason)
-      .then(async (prepared) => {
-        const current = wallpaperEngineRuntime.getStatus();
-        const stale = wallpaperEngineHostBoundsStopPromise !== job
-          || wallpaperEngineHostBoundsOperation !== job.boundsOperation
-          || wallpaperEngineCaptureOperation !== job.captureOperation
-          || wallpaperEngineHostVisibilitySuspended
-          || win.isDestroyed()
-          || !current
-          || current.active !== true
-          || String(current.sessionId || '') !== job.sessionId;
-        if (stale) {
-          return {
-            ok: false,
-            stale: true,
-            frozen: !!(prepared && prepared.frozen === true),
-            stopped: false,
-          };
-        }
-        // Never tear down the live source unless the renderer preserved a real
-        // frame. Once frozen, however, always release the renderer by starting a
-        // fresh session even if the old native HWND refuses its first close.
-        if (!prepared || prepared.ok !== true || prepared.frozen !== true) {
-          return {
-            ok: false,
-            frozen: false,
-            stopped: false,
-            error: String(prepared && prepared.error || 'WALLPAPER_BOUNDS_FREEZE_UNAVAILABLE'),
-          };
-        }
-        try {
-          const stopped = await wallpaperEngineRuntime.stop(job.sessionId);
-          return { ok: true, frozen: true, stopped: !!(stopped && stopped.stopped), result: stopped };
-        } catch (error) {
-          return {
-            ok: false,
-            frozen: true,
-            stopped: false,
-            error: String(error && (error.message || error.name) || error || 'WALLPAPER_BOUNDS_RUNTIME_STOP_FAILED'),
-          };
-        }
-    });
-    Promise.resolve(job.promise).then((result) => {
-      const ownsCurrentJob = wallpaperEngineHostBoundsStopPromise === job;
-      const operationCurrent = wallpaperEngineHostBoundsOperation === job.boundsOperation
-        && wallpaperEngineCaptureOperation === job.captureOperation;
-      if (ownsCurrentJob) {
-        wallpaperEngineHostBoundsStopPromise = null;
-        wallpaperEngineHostBoundsRestartPending = false;
-      }
-      if (!result || result.frozen !== true) return;
-      // A renderer freeze can complete after another operation cancelled and
-      // detached this job. The freeze itself is not cancellable, so its late
-      // completion must still receive a visible-host recovery signal; otherwise
-      // the renderer can remain permanently stuck on the preserved frame.
-      const recoveryOnly = !ownsCurrentJob || !operationCurrent || result.stale === true;
-      setTimeout(() => {
-        if (wallpaperEngineHostVisibilitySuspended
-          || win.isDestroyed()
-          || !win.isVisible()
-          || win.isMinimized()) return;
-        if (!recoveryOnly && (wallpaperEngineHostBoundsOperation !== job.boundsOperation
-          || wallpaperEngineCaptureOperation !== job.captureOperation)) return;
-        try {
-          win.webContents.send('mineradio-wallpaper-engine-host-bounds-changed', {
-            phase: 'restart',
-            reason: recoveryOnly ? 'bounds-stale-recovery' : job.reason,
-            forceVisibleHost: true,
-          });
-        } catch (_) { }
-      }, 90);
-    }).catch(() => {
-      if (wallpaperEngineHostBoundsStopPromise === job) {
-        wallpaperEngineHostBoundsStopPromise = null;
-        wallpaperEngineHostBoundsRestartPending = false;
-      }
-    });
-  }, 260);
+  // 全内嵌 3D 舞台幕布架构下，窗口移动/缩放无需重建或重启任何外部 WE 窗口。
+  return;
 }
 
 function configureLocalAppPermissions() {
@@ -1774,6 +1587,45 @@ function sendGlobalHotkeyAction(action) {
   if (!mainWindow || mainWindow.isDestroyed() || !action) return;
   mainWindow.webContents.send('mineradio-global-hotkey', { action });
 }
+
+// ==================================================================
+//  任务栏播放控制：全局媒体键 + 缩略图工具栏按钮 + 任务栏进度条
+// ==================================================================
+let taskbarControls = null;
+const MEDIA_ICON_DIR = path.join(__dirname, 'assets', 'media');
+
+function initTaskbarMediaControls() {
+  if (!taskbarControls) {
+    const loadIcon = (name) => {
+      try {
+        return nativeImage.createFromPath(path.join(MEDIA_ICON_DIR, name + '.png'));
+      } catch (_) {
+        return null;
+      }
+    };
+    taskbarControls = createTaskbarControls({
+      getWindow: () => mainWindow,
+      runAction: (action) => sendGlobalHotkeyAction(action),
+      images: {
+        prev: loadIcon('prev'),
+        play: loadIcon('play'),
+        pause: loadIcon('pause'),
+        next: loadIcon('next'),
+      },
+    });
+    ipcMain.on('mineradio-taskbar-playback-state', (_event, payload = {}) => {
+      if (taskbarControls) taskbarControls.applyState(payload);
+    });
+  }
+  const registeredMediaKeys = registerMediaKeyShortcuts({
+    register: (accelerator, callback) => globalShortcut.register(accelerator, callback),
+    runAction: (action) => sendGlobalHotkeyAction(action),
+  });
+  if (registeredMediaKeys.length) {
+    console.log('[TaskbarControls] media keys registered:', registeredMediaKeys.join(', '));
+  }
+}
+
 
 function unregisterMineradioGlobalHotkeys() {
   for (const accelerator of registeredGlobalHotkeys.keys()) {
@@ -4704,9 +4556,6 @@ ipcMain.handle('mineradio-wallpaper-engine-stop-scene', async (event, payload = 
     if (!isTrustedWallpaperEngineIpc(event)) return { ok: false, error: 'WALLPAPER_ENGINE_UNTRUSTED_CALLER' };
     const sessionId = String(payload.sessionId || '');
     const stopAll = payload && payload.all === true || !sessionId;
-    // Invalidate pending preparation before awaiting the old source shutdown.
-    // Otherwise a new start can begin during the close wait and then be
-    // incorrectly superseded when this stop handler resumes.
     if (stopAll) {
       wallpaperEngineCaptureOperation += 1;
       cancelWallpaperEngineHostBoundsRestart();
@@ -4720,6 +4569,193 @@ ipcMain.handle('mineradio-wallpaper-engine-stop-scene', async (event, payload = 
     return result;
   } catch (error) {
     return { ok: false, error: error.code || error.message || 'WALLPAPER_ENGINE_SCENE_STOP_FAILED' };
+  }
+});
+
+// 按需一次性录制 Scene 高清动态循环（主窗短暂置顶防弹窗 -> 背后建流 100% 成功 -> 泊位离屏隔绝光标 -> 录完即销毁 WE）
+ipcMain.handle('mineradio-wallpaper-engine-record-loop-start', async (event, payload = {}) => {
+  let operation = 0;
+  let startedSessionId = '';
+  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  const hadAlwaysOnTop = win ? win.isAlwaysOnTop() : false;
+  let raisedTopTemporarily = false;
+  const restoreTopMost = () => {
+    if (!raisedTopTemporarily || !win || win.isDestroyed()) return;
+    raisedTopTemporarily = false;
+    try { win.setAlwaysOnTop(hadAlwaysOnTop); } catch (_) { }
+  };
+  try {
+    if (!isTrustedWallpaperEngineIpc(event)) return { ok: false, error: 'WALLPAPER_ENGINE_UNTRUSTED_CALLER' };
+    const id = String(payload && payload.id || '').toLowerCase();
+    if (!/^[a-f0-9]{24}$/.test(id)) return { ok: false, error: 'WALLPAPER_SCENE_ID_INVALID' };
+    operation = ++wallpaperEngineCaptureOperation;
+    const contentDipBounds = win && !win.isDestroyed()
+      ? win.getContentBounds()
+      : (screen.getPrimaryDisplay().workArea || { x: 0, y: 0, width: 1280, height: 720 });
+    const display = screen.getDisplayMatching(contentDipBounds) || screen.getPrimaryDisplay();
+    const scaleFactor = Math.max(1, Number(display && display.scaleFactor) || 1);
+    const isFullscreen = !!(win && !win.isDestroyed() && (win.isFullScreen() || htmlFullscreenActive || windowFullscreenActive));
+    const isMaximized = !!(win && !win.isDestroyed() && win.isMaximized());
+
+    // 严格限制临时 WE 窗口完全落在主窗当前可见客户区正内部，避免在任务栏上方/底边或圆角处露出一截
+    let safeDipLeft = Math.round(Number(contentDipBounds.x) || 0);
+    let safeDipTop = Math.round(Number(contentDipBounds.y) || 0);
+    let safeDipRight = safeDipLeft + Math.max(320, Math.round(Number(contentDipBounds.width) || 1280));
+    let safeDipBottom = safeDipTop + Math.max(180, Math.round(Number(contentDipBounds.height) || 720));
+
+    if (!isFullscreen && display && display.workArea) {
+      const wa = display.workArea;
+      const waLeft = Math.round(Number(wa.x) || 0);
+      const waTop = Math.round(Number(wa.y) || 0);
+      const waRight = waLeft + Math.max(320, Math.round(Number(wa.width) || 1280));
+      const waBottom = waTop + Math.max(180, Math.round(Number(wa.height) || 720));
+      const clippedLeft = Math.max(safeDipLeft, waLeft);
+      const clippedTop = Math.max(safeDipTop, waTop);
+      const clippedRight = Math.min(safeDipRight, waRight);
+      const clippedBottom = Math.min(safeDipBottom, waBottom);
+      if (clippedRight - clippedLeft >= 320 && clippedBottom - clippedTop >= 180) {
+        safeDipLeft = clippedLeft;
+        safeDipTop = clippedTop;
+        safeDipRight = clippedRight;
+        safeDipBottom = clippedBottom;
+      }
+    }
+
+    const isRoundedWindow = !isFullscreen && !isMaximized;
+    const insetDip = isRoundedWindow ? 12 : (isFullscreen ? 0 : 2);
+    const availDipW = Math.max(240, (safeDipRight - safeDipLeft) - insetDip * 2);
+    const availDipH = Math.max(160, (safeDipBottom - safeDipTop) - insetDip * 2);
+    const maxDipW = Math.min(availDipW, Math.round(1920 / scaleFactor));
+    const maxDipH = Math.min(availDipH, Math.round(1080 / scaleFactor));
+
+    let width = maxDipW;
+    let height = Math.round(width * 9 / 16);
+    if (height > maxDipH) {
+      height = maxDipH;
+      width = Math.round(height * 16 / 9);
+    }
+    width = Math.max(160, Math.min(availDipW, width - (width % 2)));
+    height = Math.max(90, Math.min(availDipH, height - (height % 2)));
+    const launchX = Math.round(safeDipLeft + insetDip + Math.floor((availDipW - width) / 2));
+    const launchY = Math.round(safeDipTop + insetDip + Math.floor((availDipH - height) / 2));
+    const targetPhysW = Math.round(width * scaleFactor);
+    const targetPhysH = Math.round(height * scaleFactor);
+    const fps = Math.max(24, Math.min(60, Math.round(Number(payload && payload.fps) || 60)));
+
+    // 1. 启动 WE 前短暂将主窗口顶置，把 WE 出生窗口完全压在播放器正背后，避免前台弹出与底边露出
+    if (win && !hadAlwaysOnTop && win.isVisible() && !win.isMinimized()) {
+      try {
+        win.setAlwaysOnTop(true, 'floating');
+        raisedTopTemporarily = true;
+      } catch (_) { }
+    }
+    const result = await wallpaperEngineRuntime.start(id, {
+      width,
+      height,
+      fps,
+      x: launchX,
+      y: launchY,
+    });
+    startedSessionId = String(result && result.sessionId || '');
+    if (operation !== wallpaperEngineCaptureOperation || !startedSessionId) {
+      if (startedSessionId) await wallpaperEngineRuntime.stop(startedSessionId).catch(() => {});
+      return { ok: false, error: 'WALLPAPER_ENGINE_START_SUPERSEDED', sessionId: startedSessionId };
+    }
+
+    // 2. 先在屏内可见表面建立 WGC sourceIdOnly 捕获流（保证 100% 捕获成功率）
+    const grant = createWallpaperEngineCaptureGrant(result, operation, { kind: 'record-loop' });
+    if (!grant) {
+      await wallpaperEngineRuntime.stop(startedSessionId).catch(() => {});
+      return { ok: false, error: 'WALLPAPER_ENGINE_CAPTURE_UNAVAILABLE', sessionId: startedSessionId };
+    }
+    const prepared = await prepareWallpaperEngineRendererCapture(startedSessionId, fps, {
+      trustedCursorFreeSurface: true,
+    });
+    clearWallpaperEngineCaptureGrant(startedSessionId);
+    if (operation !== wallpaperEngineCaptureOperation || !prepared || prepared.ok !== true) {
+      await wallpaperEngineRuntime.stop(startedSessionId).catch(() => {});
+      return {
+        ok: false,
+        error: String(prepared && prepared.error || 'WALLPAPER_CAPTURE_PREPARE_FAILED'),
+        sessionId: startedSessionId,
+      };
+    }
+
+    // 3. 捕获流连上后，立刻将 WE 窗口停靠至屏幕外 1px 泊位，彻底隔绝系统鼠标光标防止录进假光标
+    let parked = false;
+    try {
+      const parkResult = await wallpaperEngineRuntime.parkActiveWindow(startedSessionId);
+      parked = !!(parkResult && parkResult.sourceWindowParked === true);
+    } catch (parkError) {
+      console.warn('[Wallpaper Engine] loop record off-screen park fallback:', parkError && (parkError.code || parkError.message) || parkError);
+    }
+    restoreTopMost();
+
+    if (operation !== wallpaperEngineCaptureOperation) {
+      await wallpaperEngineRuntime.stop(startedSessionId).catch(() => {});
+      return { ok: false, error: 'WALLPAPER_ENGINE_START_SUPERSEDED', sessionId: startedSessionId };
+    }
+    return {
+      ok: true,
+      id,
+      sessionId: startedSessionId,
+      sourceId: String(result.sourceId || ''),
+      width: targetPhysW,
+      height: targetPhysH,
+      dipWidth: width,
+      dipHeight: height,
+      scaleFactor,
+      fps,
+      parked,
+    };
+  } catch (error) {
+    if (startedSessionId) {
+      clearWallpaperEngineCaptureGrant(startedSessionId);
+      await wallpaperEngineRuntime.stop(startedSessionId).catch(() => {});
+    }
+    return {
+      ok: false,
+      error: String(error && (error.code || error.message) || error || 'WALLPAPER_ENGINE_RECORD_START_FAILED'),
+      sessionId: startedSessionId,
+    };
+  } finally {
+    restoreTopMost();
+  }
+});
+
+ipcMain.handle('mineradio-wallpaper-engine-record-loop-save', async (event, payload = {}) => {
+  const sessionId = String(payload && payload.sessionId || '');
+  try {
+    if (!isTrustedWallpaperEngineIpc(event)) return { ok: false, error: 'WALLPAPER_ENGINE_UNTRUSTED_CALLER' };
+    const id = String(payload && payload.id || '').toLowerCase();
+    const saved = await wallpaperEngineLibrary.saveRecordedLoop(id, payload && payload.data);
+    return saved;
+  } catch (error) {
+    return { ok: false, error: String(error && (error.code || error.message) || error || 'WALLPAPER_LOOP_SAVE_FAILED') };
+  } finally {
+    clearWallpaperEngineCaptureGrant(sessionId);
+    await wallpaperEngineRuntime.stop(sessionId || '').catch(() => {});
+  }
+});
+
+ipcMain.handle('mineradio-wallpaper-engine-record-loop-cancel', async (event, payload = {}) => {
+  try {
+    if (!isTrustedWallpaperEngineIpc(event)) return { ok: false, error: 'WALLPAPER_ENGINE_UNTRUSTED_CALLER' };
+    const sessionId = String(payload && payload.sessionId || '');
+    wallpaperEngineCaptureOperation += 1;
+    clearWallpaperEngineCaptureGrant(sessionId);
+    return await wallpaperEngineRuntime.stop(sessionId || '');
+  } catch (error) {
+    return { ok: false, error: String(error && (error.code || error.message) || error || 'WALLPAPER_LOOP_CANCEL_FAILED') };
+  }
+});
+
+ipcMain.handle('mineradio-wallpaper-engine-delete-loop', async (event, id) => {
+  try {
+    if (!isTrustedWallpaperEngineIpc(event)) return { ok: false, error: 'WALLPAPER_ENGINE_UNTRUSTED_CALLER' };
+    return await wallpaperEngineLibrary.deleteRecordedLoop(String(id || ''));
+  } catch (error) {
+    return { ok: false, error: String(error && (error.code || error.message) || error || 'WALLPAPER_LOOP_DELETE_FAILED') };
   }
 });
 
@@ -5417,7 +5453,11 @@ async function ensureLocalServerStarted() {
 
     const serverModulePath = path.join(__dirname, '..', 'server.js');
     try { delete require.cache[require.resolve(serverModulePath)]; } catch (_) {}
+    const serverModuleLoadStartedAt = Date.now();
     localServer = require(serverModulePath);
+    writeStartupState('server-module-load', {
+      serverModuleLoadMs: Date.now() - serverModuleLoadStartedAt,
+    });
     await waitForServer(localServer, STARTUP_SERVER_TIMEOUT_MS);
     await waitForLocalHttpReady(port, STARTUP_HTTP_TIMEOUT_MS);
     writeStartupState('server-ready', { serverReadyAt: Date.now(), port });
@@ -6131,6 +6171,7 @@ if (!gotSingleInstanceLock) {
       powerMonitor.on('on-battery', handlePowerOnBattery);
       powerMonitor.on('on-ac', handlePowerOnAc);
     }
+    initTaskbarMediaControls();
     await createWindow();
   }).catch((e) => reportWindowCreationFailure('Main', e));
 

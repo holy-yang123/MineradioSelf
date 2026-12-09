@@ -334,7 +334,9 @@ function readSavedLyricLayout() {
       memoryAutoTrimApp: raw.memoryAutoTrimApp !== false,
       memoryAutoTrimOnBackground: raw.memoryAutoTrimOnBackground !== false,
       memoryAutoSystemTrim: raw.memoryAutoSystemTrim === true,
-      memorySystemAutoElevate: raw.memorySystemAutoElevate === true,
+      memorySystemAutoElevate: Number(raw.memorySafetyRevision) === fxDefaults.memorySafetyRevision
+        ? raw.memorySystemAutoElevate === true
+        : fxDefaults.memorySystemAutoElevate === true,
       memorySystemIntervalMin: clampRange(Math.round(raw.memorySystemIntervalMin == null ? fxDefaults.memorySystemIntervalMin : Number(raw.memorySystemIntervalMin)), 5, 180),
       memorySystemThresholdPercent: clampRange(Math.round(raw.memorySystemThresholdPercent == null ? fxDefaults.memorySystemThresholdPercent : Number(raw.memorySystemThresholdPercent)), 50, 98),
       memorySystemMask: clampRange(Math.round(raw.memorySystemMask == null ? fxDefaults.memorySystemMask : Number(raw.memorySystemMask)), 1, 29),

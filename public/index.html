@@ -9,9 +9,6 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@700;900&family=Inter:wght@200;300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;700;900&family=UnifrakturCook:wght@700&display=swap"
     rel="stylesheet">
-  <script src="vendor/three.r128.min.js"></script>
-  <script src="vendor/music-tempo.min.js"></script>
-  <script src="vendor/gsap.min.js"></script>
   <script src="js/preload-mode.js"></script>
   <link rel="stylesheet" href="css/index.css?v=20260716-we-continuity-vsync">
 </head>
@@ -65,11 +62,7 @@
     <div id="custom-bg"><video id="custom-bg-video" muted loop playsinline preload="metadata"></video></div>
     <div id="wallpaper-engine-layer" aria-hidden="true">
       <img id="wallpaper-engine-image" alt="">
-      <canvas id="wallpaper-engine-freeze" aria-hidden="true"></canvas>
       <video id="wallpaper-engine-video" muted loop playsinline preload="metadata"></video>
-    </div>
-    <div id="wallpaper-engine-glass-sampler" aria-hidden="true">
-      <video id="wallpaper-engine-glass-sampler-video" muted playsinline preload="none"></video>
     </div>
     <div id="album-bg"></div>
     <div id="album-bg-next" aria-hidden="true"></div>
@@ -431,11 +424,34 @@
             onclick="deactivateWallpaperEngineBackground()" disabled>恢复原背景</button>
         </div>
       </div>
-      <div class="wallpaper-engine-visual-controls">
-        <div class="fx-slider"><label>WE 壁纸透明度</label><input id="wallpaper-engine-opacity" type="range" min="0.15" max="1" step="0.01" oninput="setWallpaperEngineVisualSetting('opacity', this.value)"><output></output></div>
-        <div class="fx-slider"><label>WE 水平位置</label><input id="wallpaper-engine-position-x" type="range" min="-50" max="50" step="1" oninput="setWallpaperEngineVisualSetting('positionX', this.value)"><output></output></div>
-        <div class="fx-slider"><label>WE 垂直位置</label><input id="wallpaper-engine-position-y" type="range" min="-50" max="50" step="1" oninput="setWallpaperEngineVisualSetting('positionY', this.value)"><output></output></div>
-        <div class="fx-slider"><label>WE 壁纸缩放</label><input id="wallpaper-engine-scale" type="range" min="1" max="1.6" step="0.01" oninput="setWallpaperEngineVisualSetting('scale', this.value)"><output></output></div>
+      <div id="wallpaper-engine-stage-controls" class="wallpaper-engine-stage-controls">
+        <div class="wallpaper-engine-preset-row" role="group" aria-label="壁纸融合模式">
+          <button class="fx-mini-btn ghost active" type="button" data-we-stage-preset="immersive" aria-pressed="true"
+            onclick="applyWallpaperEngineStagePreset('immersive')">沉浸融合</button>
+          <button class="fx-mini-btn ghost" type="button" data-we-stage-preset="vivid" aria-pressed="false"
+            onclick="applyWallpaperEngineStagePreset('vivid')">清晰原画</button>
+          <button class="fx-mini-btn ghost" type="button" data-we-stage-preset="cinema" aria-pressed="false"
+            onclick="applyWallpaperEngineStagePreset('cinema')">影院深境</button>
+        </div>
+        <div id="wallpaper-engine-loop-bar" class="wallpaper-engine-loop-bar" style="display:none">
+          <small id="wallpaper-engine-loop-status">当前为 3D 动效预览，可录成 10 秒本地循环动态壁纸</small>
+          <div class="wallpaper-engine-loop-actions">
+            <button id="wallpaper-engine-record-loop-btn" class="fx-mini-btn" type="button"
+              onclick="toggleWallpaperEngineLoopRecording()">录制动态循环 (10s)</button>
+            <button id="wallpaper-engine-delete-loop-btn" class="fx-mini-btn ghost" type="button" style="display:none"
+              onclick="deleteWallpaperEngineSceneLoop()">删除循环</button>
+          </div>
+        </div>
+        <div class="wallpaper-engine-visual-controls">
+          <div class="fx-slider"><label>舞台融合度</label><input id="wallpaper-engine-stage-blend" type="range" min="0" max="1" step="0.01" oninput="setWallpaperEngineVisualSetting('stageBlend', this.value)"><output></output></div>
+          <div class="fx-slider"><label>歌词护眼压光</label><input id="wallpaper-engine-lyric-guard" type="range" min="0" max="1" step="0.01" oninput="setWallpaperEngineVisualSetting('lyricGuard', this.value)"><output></output></div>
+          <div class="fx-slider"><label>3D 空间感</label><input id="wallpaper-engine-depth3d" type="range" min="0" max="1" step="0.01" oninput="setWallpaperEngineVisualSetting('depth3d', this.value)"><output></output></div>
+          <div class="fx-slider"><label>壁纸柔焦</label><input id="wallpaper-engine-soft-blur" type="range" min="0" max="1" step="0.01" oninput="setWallpaperEngineVisualSetting('softBlur', this.value)"><output></output></div>
+          <div class="fx-slider"><label>壁纸透明度</label><input id="wallpaper-engine-opacity" type="range" min="0.15" max="1" step="0.01" oninput="setWallpaperEngineVisualSetting('opacity', this.value)"><output></output></div>
+          <div class="fx-slider"><label>壁纸缩放</label><input id="wallpaper-engine-scale" type="range" min="1" max="1.6" step="0.01" oninput="setWallpaperEngineVisualSetting('scale', this.value)"><output></output></div>
+          <div class="fx-slider"><label>水平位置</label><input id="wallpaper-engine-position-x" type="range" min="-50" max="50" step="1" oninput="setWallpaperEngineVisualSetting('positionX', this.value)"><output></output></div>
+          <div class="fx-slider"><label>垂直位置</label><input id="wallpaper-engine-position-y" type="range" min="-50" max="50" step="1" oninput="setWallpaperEngineVisualSetting('positionY', this.value)"><output></output></div>
+        </div>
       </div>
       <div class="fx-slider"><label>背景透明度</label><input id="fx-bgopacity" type="range" min="0" max="1"
           step="0.01"><output></output></div>
@@ -1737,7 +1753,7 @@
           <div>
             <div class="wallpaper-engine-kicker">LOCAL WALLPAPER LIBRARY</div>
             <h2 id="wallpaper-engine-modal-title">Wallpaper Engine 壁纸导入</h2>
-            <p>只建立本地索引，不复制大型项目；Video 直接播放，Scene 项目与有效 PKGV 场景包由本机 Wallpaper Engine 原生引擎实时运行。</p>
+            <p>全内嵌 3D 舞台幕布渲染，零外挂窗口与露边穿帮；Video/图片直接融入 3D 舞台，Scene 默认秒开 3D 动效预览，并支持一键录制 10 秒本地动态循环。</p>
           </div>
           <button class="wallpaper-engine-close" type="button" onclick="closeWallpaperEngineLibrary()" aria-label="关闭">×</button>
         </div>
@@ -1959,6 +1975,8 @@
     </div>
   </div>
 
+  <!-- three 必须在 bundle eval 前定义；放 body 末尾让 CSSOM 与 splash DOM 先完成首帧绘制 -->
+  <script src="vendor/three.r128.min.js"></script>
   <script src="js/index-loader.js"></script>
 </body>
 

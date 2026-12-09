@@ -2045,6 +2045,13 @@ function updateStageLyrics3D(dt) {
   if (!isFinite(stageLyrics.glowFollowY)) stageLyrics.glowFollowY = 0;
   if (!isFinite(stageLyrics.glowFollowRoll)) stageLyrics.glowFollowRoll = 0;
   var t = uniforms.uTime.value;
+  // sparks 动画的数学已移入 vertex shader；此处每帧只更新共享 uniform
+  if (typeof lyricSparkUniforms !== 'undefined') {
+    lyricSparkUniforms.uBass.value = bass;
+    lyricSparkUniforms.uMid.value = mid;
+    lyricSparkUniforms.uBeatGlow.value = fx.lyricGlowParticles ? stageLyrics.beatGlow : 0;
+    lyricSparkUniforms.uParticlesOn.value = fx.lyricGlowParticles ? 1 : 0;
+  }
   var lyricMotion = lyricMotionProfile();
   var previewMotionLock = stageLyricProgressPreviewActive();
   var verticalFloatOn = !previewMotionLock && lyricVerticalFloatEnabled();
@@ -2489,21 +2496,9 @@ function updateStageLyrics3D(dt) {
         mesh.rotation.z = previewMotionBlend < 1 ? mesh.rotation.z + (rootRotationTarget - mesh.rotation.z) * 0.18 : rootRotationTarget;
       }
       if (data.sparks && data.sparkMat) data.sparks.visible = fx.lyricGlowParticles || getLyricSparkOpacity(data) > 0.015;
-      if (data.sparks && data.basePositions) {
-        var pos = data.sparks.geometry.attributes.position;
-        var arr = pos.array, base = data.basePositions;
+      if (data.sparks && data.sparkMat) {
         data.sparks.rotation.z += ((fx.lyricGlowParticles ? 0.0009 : 0.00025) + stageLyrics.beatGlow * 0.0007) * (dt * 60);
         data.sparks.rotation.x = Math.sin(t * 0.12 + seed) * 0.012;
-        for (var si = 0; si < arr.length / 3; si++) {
-          var s = si * 12.989 + seed;
-          var particleBeat = fx.lyricGlowParticles ? stageLyrics.beatGlow : 0;
-          var dustBreath = fx.lyricGlowParticles ? (0.62 + 0.38 * Math.sin(t * (0.32 + (si % 7) * 0.025) + s)) : 0.18;
-          var drift = fx.lyricGlowParticles ? 1 : 0.30;
-          arr[si * 3] = base[si * 3] + Math.sin(t * (0.18 + (si % 5) * 0.025) + s) * (0.045 + bass * 0.030 + particleBeat * 0.052) * drift + Math.cos(t * 0.11 + s) * 0.018 * dustBreath;
-          arr[si * 3 + 1] = base[si * 3 + 1] + Math.cos(t * (0.16 + (si % 6) * 0.024) + s) * (0.042 + mid * 0.026 + particleBeat * 0.046) * drift + Math.sin(t * 0.13 + s) * 0.016 * dustBreath;
-          arr[si * 3 + 2] = base[si * 3 + 2] + Math.sin(t * (0.24 + (si % 4) * 0.035) + s) * (0.036 + particleBeat * 0.028) * drift;
-        }
-        pos.needsUpdate = true;
       }
       return true;
     }

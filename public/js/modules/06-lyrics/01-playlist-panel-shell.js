@@ -136,12 +136,10 @@ function togglePlaylistPanel(force) {
   else if (force === true) el.classList.add('show');
   else el.classList.toggle('show');
   if (el.classList.contains('show')) {
-    markPlaylistPanelMotion(el, playlistPanelMotionMs('open'));
-    var runPlaylistOpenAnimation = shouldAnimatePlaylistPanelOpen(el);
+    markPlaylistPanelMotion(el, playlistPanelMotionMs('open'), true);
     scheduleUiWarmTask(function () {
       flushDeferredQueuePanel('playlist-panel-open');
       preparePlaylistPanelTabOnOpen(el);
-      if (runPlaylistOpenAnimation) animatePlaylistPanelCurrentTab(el, { scrollActive: false });
     }, 180);
   }
 }
@@ -153,7 +151,7 @@ function closePlaylistPanelSoft(reason) {
   if (typeof resetSecondaryPlaylistEdgeGuard === 'function') resetSecondaryPlaylistEdgeGuard();
   panel.classList.add('playlist-panel-closing');
   panel.classList.remove('peek', 'show');
-  markPlaylistPanelMotion(panel, playlistPanelMotionMs('close'));
+  markPlaylistPanelMotion(panel, playlistPanelMotionMs('close'), false);
   setTimeout(function () { panel.classList.remove('playlist-panel-closing'); }, playlistPanelMotionMs('close') + 80);
   return true;
 }
@@ -190,7 +188,14 @@ function scrollPlaylistPanelToCurrent() {
   panel.__lastCurrentScrollAt = now;
   requestAnimationFrame(function () {
     renderQueuePanel({ animate: false, scrollCurrent: true });
-    smoothScrollToItem(panel, list.querySelector('.queue-item.now'), { duration: 0.28, align: 0.34 });
+    var active = list.querySelector('.queue-item.now');
+    if (!active) return;
+    var viewTop = panel.scrollTop + 124;
+    var viewBottom = panel.scrollTop + panel.clientHeight - 24;
+    var itemTop = active.offsetTop;
+    var itemBottom = itemTop + active.offsetHeight;
+    if (itemTop >= viewTop && itemBottom <= viewBottom) return;
+    smoothScrollToItem(panel, active, { duration: 0.24, align: 0.34 });
   });
 }
 function animatePlaylistPanelCurrentTab(panel, opts) {
@@ -449,6 +454,7 @@ function renderQueuePanel(opts) {
   var $ql = document.getElementById('queue-list');
   var seq = ++queueRenderSeq;
   if (!playQueue.length) {
+    $ql.__lastRenderSig = '';
     $ql.innerHTML = '<div style="text-align:center;padding:24px 0;color:rgba(255,255,255,.32);font-size:11.5px">队列为空，搜索后点 + 设为下一首</div>';
     renderMiniQueuePanel();
     var panel = document.getElementById('playlist-panel');
@@ -459,6 +465,25 @@ function renderQueuePanel(opts) {
   var panelScroller = document.getElementById('playlist-panel');
   var windowInfo = queuePanelVirtualWindow($ql, panelScroller, total, false, opts.scrollCurrent ? currentIdx : -1);
   var visibleQueue = playQueue.slice(windowInfo.start, windowInfo.end);
+  var hydrationFooter = queueHydrationFooterHtml(false);
+  var renderSig = [
+    total,
+    currentIdx,
+    windowInfo.start,
+    windowInfo.end,
+    windowInfo.top,
+    windowInfo.bottom,
+    hydrationFooter,
+    visibleQueue.map(function (song, localIndex) {
+      var i = windowInfo.start + localIndex;
+      return i + ':' + queuePanelItemKey(song, i) + ':' + (isSongLiked(song) ? 1 : 0) + ':' + (song && song.cover ? song.cover : '');
+    }).join(',')
+  ].join('|');
+  if (!opts.force && $ql.children.length && $ql.__lastRenderSig === renderSig) {
+    renderMiniQueuePanel({ scrollCurrent: opts.scrollCurrent !== false && miniQueueOpen });
+    return;
+  }
+  $ql.__lastRenderSig = renderSig;
   $ql.innerHTML = queueVirtualSpacerHtml(windowInfo.top) + visibleQueue.map(function (song, localIndex) {
     var i = windowInfo.start + localIndex;
     var thumb = songCoverSrc(song, 60);
@@ -473,7 +498,7 @@ function renderQueuePanel(opts) {
       '<button onclick="event.stopPropagation();removeFromQueue(' + i + ')" title="移除">×</button>' +
       '</div>' +
       '</div>';
-  }).join('') + queueVirtualSpacerHtml(windowInfo.bottom) + queueHydrationFooterHtml(false);
+  }).join('') + queueVirtualSpacerHtml(windowInfo.bottom) + hydrationFooter;
   if (opts.animate && seq === queueRenderSeq) animateVisiblePanelList($ql, '.queue-item', document.getElementById('playlist-panel'), '.queue-item.now');
   renderMiniQueuePanel({ scrollCurrent: opts.scrollCurrent !== false && miniQueueOpen });
 }

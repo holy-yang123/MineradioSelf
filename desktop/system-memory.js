@@ -368,6 +368,16 @@ async function purgeSystemMemory(mask, options) {
     .finally(() => safeUnlink(scriptPath));
 }
 
+function buildElevatedLauncherScript(scriptPath, resultPath) {
+  return [
+    '$ErrorActionPreference = "Stop"',
+    "$scriptPath = '" + escapePowerShellLiteral(scriptPath) + "'",
+    "$resultPath = '" + escapePowerShellLiteral(resultPath) + "'",
+    'Start-Process -FilePath powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList @("-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",$scriptPath) | Out-Null',
+    'if (Test-Path -LiteralPath $resultPath) { @{ ok=$true } | ConvertTo-Json -Compress } else { @{ ok=$false; needAdmin=$true; message="User cancelled or denied administrator permission." } | ConvertTo-Json -Compress }',
+  ];
+}
+
 function purgeSystemMemoryElevated(mask, options) {
   options = options || {};
   if (!SYSTEM_PURGE_AVAILABLE || (!SYSTEM_PURGE_ENABLED && options.manual !== true)) {
@@ -381,19 +391,14 @@ function purgeSystemMemoryElevated(mask, options) {
   if (!isWin) {
     return Promise.resolve({ ok: false, unsupported: true, message: 'System memory purge is Windows-only.' });
   }
+  const runPowerShell = typeof options.runPowerShellFileImpl === 'function' ? options.runPowerShellFileImpl : runPowerShellFile;
   const resultPath = makeTempPath('mem-result', 'json');
   const scriptPath = writeTempScript('mem-purge-elevated', [
     '#requires -RunAsAdministrator',
     buildPurgeScript(mask, resultPath),
   ].join('\r\n'));
-  const launcherPath = writeTempScript('mem-launcher', [
-    '$ErrorActionPreference = "Stop"',
-    "$scriptPath = '" + escapePowerShellLiteral(scriptPath) + "'",
-    "$resultPath = '" + escapePowerShellLiteral(resultPath) + "'",
-    'Start-Process -FilePath powershell.exe -Verb RunAs -Wait -ArgumentList @("-NoProfile","-ExecutionPolicy","Bypass","-File",$scriptPath) | Out-Null',
-    'if (Test-Path -LiteralPath $resultPath) { @{ ok=$true } | ConvertTo-Json -Compress } else { @{ ok=$false; needAdmin=$true; message="User cancelled or denied administrator permission." } | ConvertTo-Json -Compress }',
-  ]);
-  return runPowerShellFile(launcherPath, 120000).then((launcherResult) => {
+  const launcherPath = writeTempScript('mem-launcher', buildElevatedLauncherScript(scriptPath, resultPath));
+  return runPowerShell(launcherPath, 120000).then((launcherResult) => {
     const data = readJsonFile(resultPath);
     if (data) return parsePurgeResult(data);
     if (launcherResult && launcherResult.needAdmin) return launcherResult;
@@ -519,6 +524,7 @@ module.exports = {
   maskNeedsAdmin,
   probeProcessElevation,
   isProcessElevated,
+  buildElevatedLauncherScript,
   purgeSystemMemory,
   purgeSystemMemoryElevated,
   purgeSystemMemorySmart,

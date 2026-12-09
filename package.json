@@ -8,10 +8,12 @@
   "main": "desktop/main.js",
   "private": true,
   "scripts": {
-    "start": "electron .",
-    "build:win": "electron-builder --win nsis",
-    "build:win:dir": "electron-builder --win dir",
-    "build:win:internal-beta": "electron-builder --config electron-builder.internal-beta.json --win nsis --publish never"
+    "start": "node scripts/build-core-bundle.js && electron .",
+    "build:core": "node scripts/build-core-bundle.js",
+    "build:win": "node scripts/build-core-bundle.js && electron-builder --win nsis",
+    "build:win:dir": "node scripts/build-core-bundle.js && electron-builder --win dir",
+    "build:win:internal-beta": "electron-builder --config electron-builder.internal-beta.json --win nsis --publish never",
+    "test": "node --test \"tests/*.test.js\""
   },
   "build": {
     "appId": "com.mineradio.desktop",
@@ -30,6 +32,7 @@
       "build/**/*",
       "cuefield/**/*",
       "server.js",
+      "http-util.js",
       "*-api.js",
       "qishui-auth-v6.js",
       "qishui-qr-login.js",

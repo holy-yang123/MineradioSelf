@@ -46,6 +46,7 @@
   var useRawModules = /[?&]rawModules=1(?:&|$)/.test(search);
 
   var coreCode = '';
+  var coreFetchStartedAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
   if (!useRawModules) {
     try {
       coreCode = readSyncText('/js/mineradio-core.bundle.js', false);
@@ -59,8 +60,21 @@
       return readSyncText(modulePath, true);
     }).join('\n');
   }
+  var coreFetchMs = ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - coreFetchStartedAt;
 
+  var coreEvalStartedAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
   injectInlineScript(coreCode, 'mineradio-core-modules.js');
+  var coreEvalMs = ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - coreEvalStartedAt;
+  globalScope.__mineradioLoaderStats = { fetchMs: coreFetchMs, evalMs: coreEvalMs };
+  if (globalScope.console && typeof globalScope.console.debug === 'function') {
+    globalScope.console.debug('[MineradioPerf] core-bundle fetch ' + Math.round(coreFetchMs) + 'ms eval ' + Math.round(coreEvalMs) + 'ms');
+  }
+
+  // gsap 调用点均有 window.gsap 守卫；异步加载避免阻塞首屏，短暂缺失优雅降级
+  var gsapScript = document.createElement('script');
+  gsapScript.src = 'vendor/gsap.min.js';
+  gsapScript.async = true;
+  (document.head || document.documentElement || document.body).appendChild(gsapScript);
 
   var loadedGroups = Object.create(null);
   var inflightGroups = Object.create(null);

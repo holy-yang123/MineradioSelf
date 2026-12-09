@@ -196,102 +196,11 @@ function updateControlGlassDisplacementMap() {
   );
 }
 
-function syncWallpaperEngineGlassSamplerGeometry(rect, radius, visible, active) {
-  var sampler = document.getElementById('wallpaper-engine-glass-sampler');
-  if (!sampler || !rect) return false;
-  var valid = active === true && rect.width >= 2 && rect.height >= 2;
-  sampler.classList.toggle('bar-visible', valid && visible === true);
-  if (!valid) return false;
-  sampler.style.left = rect.left.toFixed(3) + 'px';
-  sampler.style.top = rect.top.toFixed(3) + 'px';
-  sampler.style.width = rect.width.toFixed(3) + 'px';
-  sampler.style.height = rect.height.toFixed(3) + 'px';
-  sampler.style.setProperty('--wallpaper-engine-glass-radius', Math.max(0, radius).toFixed(3) + 'px');
-  var video = document.getElementById('wallpaper-engine-glass-sampler-video');
-  if (video) {
-    video.style.left = (-rect.left).toFixed(3) + 'px';
-    video.style.top = (-rect.top).toFixed(3) + 'px';
-    video.style.width = Math.max(2, window.innerWidth).toFixed(3) + 'px';
-    video.style.height = Math.max(2, window.innerHeight).toFixed(3) + 'px';
-  }
-  return true;
-}
-
-function syncWallpaperEngineControlGlassSurface(force) {
-  var api = window.desktopWindow;
-  var bar = document.getElementById('bottom-bar');
-  var sessionId = typeof wallpaperEngineNativeSessionId !== 'undefined'
-    ? String(wallpaperEngineNativeSessionId || '') : '';
-  if (!bar || !api || typeof api.updateWallpaperEngineGlassSurface !== 'function'
-    || !/^[a-f0-9]{24}$/i.test(sessionId)) return false;
-  var now = performance.now();
-  if (!force && now - controlGlassState.dwmGeometryLastAt < 30) {
-    if (!controlGlassState.dwmGeometryTimer) {
-      controlGlassState.dwmGeometryTimer = setTimeout(function () {
-        controlGlassState.dwmGeometryTimer = 0;
-        syncWallpaperEngineControlGlassSurface(true);
-      }, 32);
-    }
-    return false;
-  }
-  var rect = bar.getBoundingClientRect();
-  var style = getComputedStyle(bar);
-  var dwmMode = document.body.classList.contains('wallpaper-engine-dwm-active');
-  var visible = dwmMode
-    && bar.classList.contains('visible')
-    && !bar.classList.contains('soft-hidden')
-    && !document.body.classList.contains('home-controls-locked')
-    && style.display !== 'none'
-    && style.visibility !== 'hidden'
-    && Number(style.opacity || 0) > 0.01
-    && rect.right > 0 && rect.bottom > 0
-    && rect.left < window.innerWidth && rect.top < window.innerHeight;
-  var radius = parseFloat(style.borderRadius) || Math.min(rect.height / 2, 50);
-  var surfaceActive = dwmMode
-    && style.display !== 'none'
-    && rect.width >= 2 && rect.height >= 2
-    && rect.right > 0 && rect.bottom > 0
-    && rect.left < window.innerWidth && rect.top < window.innerHeight;
-  syncWallpaperEngineGlassSamplerGeometry(rect, radius, visible, surfaceActive);
-  var geometryKey = [
-    sessionId,
-    surfaceActive ? 1 : 0,
-    Math.round(rect.left * 10),
-    Math.round(rect.top * 10),
-    Math.round(rect.width * 10),
-    Math.round(rect.height * 10),
-    Math.round(radius * 10),
-    Math.round(window.innerWidth * 10),
-    Math.round(window.innerHeight * 10)
-  ].join(':');
-  if (!force && geometryKey === controlGlassState.dwmGeometryKey) return true;
-  controlGlassState.dwmGeometryKey = geometryKey;
-  controlGlassState.dwmGeometryLastAt = now;
-  api.updateWallpaperEngineGlassSurface({
-    sessionId: sessionId,
-    active: surfaceActive,
-    left: rect.left,
-    top: rect.top,
-    width: rect.width,
-    height: rect.height,
-    radius: radius,
-    viewportWidth: window.innerWidth,
-    viewportHeight: window.innerHeight
-  });
-  return true;
-}
-
-function animateWallpaperEngineControlGlassSurface(duration) {
-  var token = ++controlGlassState.dwmGeometryAnimationToken;
-  var deadline = performance.now() + Math.max(0, Number(duration) || 0);
-  function tick() {
-    if (token !== controlGlassState.dwmGeometryAnimationToken) return;
-    syncWallpaperEngineControlGlassSurface(false);
-    if (performance.now() < deadline) requestAnimationFrame(tick);
-    else syncWallpaperEngineControlGlassSurface(true);
-  }
-  requestAnimationFrame(tick);
-}
+// 全内嵌 3D 舞台幕布架构下，壁纸直接画在 WebGL Canvas 最底层，
+// 底栏招牌 SVG 玻璃（#mineradio-control-glass-filter）原生满帧折射壁纸，无需额外 WGC 采样或 IPC 同步。
+function syncWallpaperEngineGlassSamplerGeometry() { return false; }
+function syncWallpaperEngineControlGlassSurface() { return false; }
+function animateWallpaperEngineControlGlassSurface() { }
 function updateSearchBoxGlassDisplacementMap() {
   var img = document.getElementById('search-box-glass-map');
   var previousKey = controlGlassState.searchBoxKey;

@@ -20,9 +20,24 @@ function playlistPanelMotionMs(type) {
 function playlistPeekHideDelay(key) {
   return key === 'pl' ? PLAYLIST_PANEL_HIDE_DELAY : PEEK_HIDE_DELAY;
 }
-function markPlaylistPanelMotion(panel, duration) {
+function markPlaylistPanelMotion(panel, duration, opening) {
   if (!panel) return;
-  panel.__playlistMotionUntil = performance.now() + (duration == null ? PLAYLIST_PANEL_MOTION_MS : duration);
+  var ms = duration == null ? PLAYLIST_PANEL_MOTION_MS : duration;
+  panel.__playlistMotionUntil = performance.now() + ms;
+  if (panel.__playlistOpeningTimer) {
+    clearTimeout(panel.__playlistOpeningTimer);
+    panel.__playlistOpeningTimer = 0;
+  }
+  if (opening) {
+    panel.classList.remove('playlist-panel-closing');
+    panel.classList.add('playlist-panel-opening');
+    panel.__playlistOpeningTimer = setTimeout(function () {
+      panel.__playlistOpeningTimer = 0;
+      panel.classList.remove('playlist-panel-opening');
+    }, ms + 60);
+  } else {
+    panel.classList.remove('playlist-panel-opening');
+  }
 }
 function isPlaylistPanelInMotion(panel) {
   return !!(panel && panel.__playlistMotionUntil && performance.now() < panel.__playlistMotionUntil);
@@ -88,14 +103,12 @@ function setPeek(el, on, key) {
         return;
       }
     }
-    var runPlaylistOpenAnimation = key === 'pl' && !wasPeek ? shouldAnimatePlaylistPanelOpen(el) : false;
     if (key === 'pl' && !wasPeek) preparePlaylistPanelTabOnOpen(el);
     el.classList.add('peek');
-    if (key === 'pl' && !wasPeek) markPlaylistPanelMotion(el, playlistPanelMotionMs('open'));
+    if (key === 'pl' && !wasPeek) markPlaylistPanelMotion(el, playlistPanelMotionMs('open'), true);
     if (key === 'pl' && !wasPeek) {
       scheduleUiWarmTask(function () {
         flushDeferredQueuePanel('playlist-panel-peek');
-        if (runPlaylistOpenAnimation) animatePlaylistPanelCurrentTab(el, { scrollActive: false });
       }, 180);
     }
     if (key === 'fx') {
@@ -109,7 +122,7 @@ function setPeek(el, on, key) {
     peekTimers[key] = setTimeout(function () {
       if (key === 'pl') el.classList.add('playlist-panel-closing');
       el.classList.remove('peek');
-      if (key === 'pl') markPlaylistPanelMotion(el, playlistPanelMotionMs('close'));
+      if (key === 'pl') markPlaylistPanelMotion(el, playlistPanelMotionMs('close'), false);
       if (key === 'pl') setTimeout(function () { el.classList.remove('playlist-panel-closing'); }, playlistPanelMotionMs('close') + 80);
       if (key === 'fx') {
         var fabOff = document.getElementById('fx-fab');
@@ -371,7 +384,10 @@ window.addEventListener('blur', function () {
   if (playlistPanelPinned) return;
   setTimeout(function () { closePlaylistPanelSoft('window-blur'); }, 60);
 });
-window.addEventListener('mousemove', function (e) {
+var peekPointerMoveRaf = 0;
+var peekPointerMoveLatest = null;
+function processPeekPanelsPointerMove(e) {
+  if (!e) return;
   var sa = document.getElementById('search-area');
   var fp = document.getElementById('fx-panel');
   var pp = document.getElementById('playlist-panel');
@@ -388,9 +404,8 @@ window.addEventListener('mousemove', function (e) {
   if (immersiveMode) {
     updateShelfHoverCueFromPointer(e);
     updateShelfCardHoverSelection(e);
-    updateControlsAutoHideFromPointer(ex, ey);
     var ppOnImm = isPlaylistPanelActiveState(pp);
-    var ppRectImm = pp.getBoundingClientRect();
+    var ppRectImm = pp ? pp.getBoundingClientRect() : { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 };
     var inQueueTriggerImm = isPlaylistEdgeTrigger(ex, ey, H, e.target);
     var inQueuePanelImm = isPlaylistPanelPanelHit(pp, ppRectImm, ex, ey);
     var inQueueBridgeImm = isPlaylistPanelBridgeHit(pp, ppRectImm, ex, ey, H);
@@ -400,11 +415,11 @@ window.addEventListener('mousemove', function (e) {
     var newFocusImm = null;
     var queueFocusImm = isPlaylistPanelFocusActive(inQueueTriggerImm, inQueuePanelImm || inQueueBridgeImm, pp, ex, ppRectImm, ey, H);
     var shelfHoverFocusImm = !!(shelfCanFocusImm && isSideShelfFocusHit(e));
-    if (queueFocusImm) newFocusImm = 'queue';
+    if (queueFocusImm) newFocusImm = null;
     else if (shelfManager && shelfManager.hasOpenContent && shelfManager.hasOpenContent()) newFocusImm = 'shelf-detail';
     else if (shelfHoverFocusImm) newFocusImm = 'shelf-side';
     else if (shelfCanFocusImm && shelfManager.getMode() === 'stage' && ey > H * 0.55) newFocusImm = 'shelf-stage';
-    setFocusZone(newFocusImm, newFocusImm === 'queue');
+    setFocusZone(newFocusImm);
     return;
   }
   updateShelfHoverCueFromPointer(e);
@@ -439,10 +454,7 @@ window.addEventListener('mousemove', function (e) {
   if (inQueueTrigger || inQueuePanel || inQueueBridge) setPeek(pp, true, 'pl');
   else if (shouldClosePlaylistPanelFromPointer(ppOn, ex, ppRect, ey, H)) setPeek(pp, false, 'pl');
 
-  // v8: 镜头跟拍触发判断
-  //   - 队列面板 peek 时 → queue focus
-  //   - 3D shelf side 模式只在点击展开后 → shelf-side
-  //   - 3D shelf stage 模式 + 鼠标在下 35% → shelf-stage
+  // v8: 镜头跟拍仅聚焦 3D 歌单架；打开左侧 2D 队列面板时不推近镜头，避免右侧歌词变大及卡顿
   var shelfCanFocus = !!(shelfManager && shelfManager.canInteract && shelfManager.canInteract());
   if (!shelfCanFocus && !(shelfManager && shelfManager.hasOpenContent && shelfManager.hasOpenContent())) {
     shelfPinnedOpen = false;
@@ -453,7 +465,7 @@ window.addEventListener('mousemove', function (e) {
   var queueFocusActive = isPlaylistPanelFocusActive(inQueueTrigger, inQueuePanel || inQueueBridge, pp, ex, ppRect, ey, H);
   var shelfHoverFocus = !!(shelfCanFocus && isSideShelfFocusHit(e));
   if (queueFocusActive) {
-    newFocus = 'queue';
+    newFocus = null;
   } else if (shelfManager && shelfManager.hasOpenContent && shelfManager.hasOpenContent()) {
     newFocus = 'shelf-detail';
   } else if (shelfHoverFocus) {
@@ -461,8 +473,18 @@ window.addEventListener('mousemove', function (e) {
   } else if (shelfCanFocus && shelfManager.getMode() === 'stage' && ey > H * 0.55) {
     newFocus = 'shelf-stage';
   }
-  setFocusZone(newFocus, newFocus === 'queue');
-});
+  setFocusZone(newFocus);
+}
+window.addEventListener('mousemove', function (e) {
+  peekPointerMoveLatest = { clientX: e.clientX, clientY: e.clientY, target: e.target };
+  if (peekPointerMoveRaf) return;
+  peekPointerMoveRaf = requestAnimationFrame(function () {
+    peekPointerMoveRaf = 0;
+    var latest = peekPointerMoveLatest;
+    peekPointerMoveLatest = null;
+    if (latest) processPeekPanelsPointerMove(latest);
+  });
+}, { passive: true });
 
 // ============================================================
 //  启动页 (splash) 控制
