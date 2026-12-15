@@ -303,7 +303,9 @@ class LocalMusicLibrary {
     this.mediaToken = crypto.randomBytes(24).toString('hex');
     this.protocolInstalled = false;
     this.mutation = Promise.resolve();
-    this.loadIndex();
+    if (options.deferLoad !== true) {
+      this.loadIndex();
+    }
   }
 
   loadIndex() {

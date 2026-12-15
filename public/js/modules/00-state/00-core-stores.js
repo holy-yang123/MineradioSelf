@@ -1,8 +1,70 @@
 'use strict';
 
 // ============================================================
-//  Global State
+//  Global State & Origin-Independent LocalStorage Mirror
 // ============================================================
+(function installOriginSafeStorageMirror() {
+  try {
+    if (typeof window === 'undefined' || !window.desktopWindow || typeof localStorage === 'undefined' || !localStorage) return;
+    var api = window.desktopWindow;
+    var hasMineradioKey = false;
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if (k && k.indexOf('mineradio-') === 0) {
+        hasMineradioKey = true;
+        break;
+      }
+    }
+    if (!hasMineradioKey && typeof api.readStorageMirrorSync === 'function') {
+      var restored = api.readStorageMirrorSync();
+      var entries = restored && restored.entries;
+      if (entries && typeof entries === 'object') {
+        Object.keys(entries).forEach(function (key) {
+          if (key.indexOf('mineradio-') === 0 && typeof entries[key] === 'string') {
+            try { localStorage.setItem(key, entries[key]); } catch (_) {}
+          }
+        });
+      }
+    }
+    if (typeof api.writeStorageMirror === 'function') {
+      var lastSerialized = '';
+      var syncStorageMirror = function () {
+        try {
+          var map = {};
+          var count = 0;
+          for (var idx = 0; idx < localStorage.length; idx++) {
+            var key = localStorage.key(idx);
+            if (!key || key.indexOf('mineradio-') !== 0) continue;
+            var val = localStorage.getItem(key);
+            if (typeof val === 'string') {
+              map[key] = val;
+              count++;
+            }
+          }
+          if (!count) return;
+          var serialized = JSON.stringify(map);
+          if (serialized === lastSerialized || serialized.length > 4 * 1024 * 1024) return;
+          lastSerialized = serialized;
+          api.writeStorageMirror({ entries: map });
+        } catch (_) {}
+      };
+      var mirrorTimer = setInterval(function () {
+        if (typeof window.requestIdleCallback === 'function') {
+          window.requestIdleCallback(syncStorageMirror, { timeout: 3000 });
+        } else {
+          syncStorageMirror();
+        }
+      }, 20000);
+      if (typeof document !== 'undefined' && document.addEventListener) {
+        document.addEventListener('visibilitychange', function () {
+          if (document.hidden) syncStorageMirror();
+        });
+      }
+      window.addEventListener('pagehide', syncStorageMirror);
+      void mirrorTimer;
+    }
+  } catch (_) {}
+})();
 var audio = null, audioCtx = null, source = null, audioSourceMedia = null, analyser = null, beatAnalyser = null, gainNode = null, analysisSinkNode = null, audioReady = false;
 var uiSfxCtx = null, lastShelfSelectSfxAt = 0;
 var FFT_SIZE = 2048;
@@ -30,6 +92,7 @@ var qqLoginAutoRefreshTimer = null;
 var qqLoginStatusLastForcedAt = 0;
 var kugouLoginAutoRefreshTimer = null;
 var kugouConceptLoginAutoRefreshTimer = null;
+var kugouConceptLoginStatusLastForcedAt = 0;
 var qishuiLoginAutoRefreshTimer = null;
 var spotifyLoginStatus = { provider: 'spotify', loggedIn: false, configured: false, oauthConfigured: false, oauthMissing: [], preview: false, nickname: 'Spotify', userId: '', avatar: '', product: '', vipType: 0, vipLevel: 'none', isVip: false, isSvip: false, playbackKeyReady: false, playbackMode: 'recommend-match' };
 var spotifyLoginAutoRefreshTimer = null;

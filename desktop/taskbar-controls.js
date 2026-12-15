@@ -34,33 +34,58 @@ function safeCall(fn, ...args) {
 function createTaskbarControls({ getWindow, runAction, images }) {
   images = images || {};
   let lastPayload = null;
+  let lastAppliedWin = null;
+  let lastButtonsPlaying = null;
+  let lastProgressMode = null;
+  let lastProgressBucket = null;
 
-  function applyState(payload) {
+  function applyState(payload, options) {
     payload = payload || {};
+    options = options || {};
     lastPayload = payload;
     const win = getWindow();
     if (!win || typeof win.isDestroyed === 'function' && win.isDestroyed()) return null;
     const state = computeProgressState(payload);
-    if (state.mode === 'none') {
-      safeCall(() => win.setProgressBar(-1));
-    } else {
-      safeCall(() => win.setProgressBar(state.value, { mode: state.mode }));
+    // 窗口隐藏在托盘时跳过任务栏 COM 调用，并标记下次 show 时强制重绘缩略图按钮
+    if (typeof win.isVisible === 'function' && win.isVisible() === false) {
+      lastButtonsPlaying = null;
+      return state;
+    }
+    const winChanged = win !== lastAppliedWin;
+    lastAppliedWin = win;
+    const forceProgress = options.force === true || options.forceProgress === true || winChanged;
+    const bucket = state.mode === 'none' ? -1 : Math.round(state.value * 200) / 200;
+    if (forceProgress || state.mode !== lastProgressMode || bucket !== lastProgressBucket) {
+      lastProgressMode = state.mode;
+      lastProgressBucket = bucket;
+      if (state.mode === 'none') {
+        safeCall(() => win.setProgressBar(-1));
+      } else {
+        safeCall(() => win.setProgressBar(state.value, { mode: state.mode }));
+      }
     }
     const playing = payload.playing === true;
-    safeCall(() => win.setThumbarButtons([
-      { icon: images.prev, tooltip: '上一首', click: () => runAction('prevTrack') },
-      {
-        icon: playing ? images.pause : images.play,
-        tooltip: playing ? '暂停' : '播放',
-        click: () => runAction('togglePlay'),
-      },
-      { icon: images.next, tooltip: '下一首', click: () => runAction('nextTrack') },
-    ]));
+    const forceButtons = options.force === true || options.forceButtons === true || winChanged;
+    if (forceButtons || playing !== lastButtonsPlaying) {
+      lastButtonsPlaying = playing;
+      safeCall(() => win.setThumbarButtons([
+        { icon: images.prev, tooltip: '上一首', click: () => runAction('prevTrack') },
+        {
+          icon: playing ? images.pause : images.play,
+          tooltip: playing ? '暂停' : '播放',
+          click: () => runAction('togglePlay'),
+        },
+        { icon: images.next, tooltip: '下一首', click: () => runAction('nextTrack') },
+      ]));
+    }
     return state;
   }
 
   function clear() {
     lastPayload = null;
+    lastButtonsPlaying = null;
+    lastProgressMode = null;
+    lastProgressBucket = null;
     const win = getWindow();
     if (!win || typeof win.isDestroyed === 'function' && win.isDestroyed()) return;
     safeCall(() => win.setProgressBar(-1));

@@ -22,23 +22,30 @@ window.addEventListener('resize', function () {
   scheduleMainRendererViewportRefresh('resize');
   if (desktopRuntimeState.fullscreen || desktopFullscreenActive || document.fullscreenElement || document.body.classList.contains('desktop-fullscreen')) layoutFullscreenDiyZone();
 });
+function isInteractiveControlTarget(target) {
+  if (!target || typeof target.closest !== 'function') return false;
+  return !!target.closest('button, a[href], summary, [role="button"], [role="switch"], [role="tab"], [role="menuitem"]');
+}
 document.addEventListener('keydown', function (e) {
   if (isTypingTarget(e.target)) return;
   if (handleConfiguredLocalHotkey(e)) return;
   if (shouldSuppressDefaultConfiguredHotkey(e)) return;
+  var hasCommandModifier = !!(e.ctrlKey || e.altKey || e.metaKey);
+  var hasAnyModifier = hasCommandModifier || !!e.shiftKey;
   if (e.code === 'Space') {
+    if (hasCommandModifier || isInteractiveControlTarget(e.target)) return;
     e.preventDefault();
     e.stopPropagation();
     if (freeCamera && freeCamera.active) return;
     if (e.repeat) return;
     togglePlay();
   }
-  else if (e.code === 'Home') { e.preventDefault(); goHome(); }
-  else if (e.code === 'ArrowUp') { e.preventDefault(); adjustVolumeByKeyboard(0.05); }
-  else if (e.code === 'ArrowDown') { e.preventDefault(); adjustVolumeByKeyboard(-0.05); }
-  else if (e.code === 'ArrowRight') nextTrack(true);
-  else if (e.code === 'ArrowLeft') prevTrack(true);
-  else if (e.code === 'Escape') {
+  else if (!hasCommandModifier && e.code === 'Home') { e.preventDefault(); goHome(); }
+  else if (!hasCommandModifier && e.code === 'ArrowUp') { e.preventDefault(); adjustVolumeByKeyboard(0.05); }
+  else if (!hasCommandModifier && e.code === 'ArrowDown') { e.preventDefault(); adjustVolumeByKeyboard(-0.05); }
+  else if (!hasCommandModifier && e.code === 'ArrowRight') nextTrack(true);
+  else if (!hasCommandModifier && e.code === 'ArrowLeft') prevTrack(true);
+  else if (!hasCommandModifier && e.code === 'Escape') {
     if (immersiveMode) {
       e.preventDefault();
       setImmersiveMode(false);
@@ -77,13 +84,13 @@ document.addEventListener('keydown', function (e) {
     if (shelfManager && shelfManager.hasOpenContent()) { safeShelfCloseContent('escape-key'); return; }
     closeLoginModal(); closeUserModal(); toggleFxPanel(false); togglePlaylistPanel(false);
   }
-  else if (e.code === 'KeyL') { if (!immersiveMode) toggleLyricsPanel(); }
-  else if (e.code === 'KeyP') {
+  else if (!hasAnyModifier && e.code === 'KeyL') { if (!immersiveMode) toggleLyricsPanel(); }
+  else if (!hasAnyModifier && e.code === 'KeyP') {
     if (!immersiveMode && diyPlayerMode) toggleFxPanel();
     else if (!immersiveMode) showToast('开启 DIY 玩家模式后可打开视觉控制台');
   }
-  else if (e.code === 'KeyI') toggleImmersiveMode();
-  else if (e.code === 'KeyF') toggleFullscreen();
+  else if (!hasAnyModifier && e.code === 'KeyI') toggleImmersiveMode();
+  else if (!hasAnyModifier && e.code === 'KeyF') toggleFullscreen();
 });
 
 // ============================================================

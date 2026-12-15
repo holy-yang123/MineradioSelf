@@ -244,15 +244,18 @@ function playlistPanelEdgeBottomGutter(H) {
   return Math.max(104, Math.min(150, Math.round(H * (isPlaylistFullscreenEdgeMode() ? 0.13 : 0.16))));
 }
 function isPlaylistPanelBottomControlsConflict(ex, ey, H) {
+  if (ey < H - 150) return false;
   var nearBottomLeft = ey >= H - 112 && ex < PLAYLIST_PANEL_BOTTOM_LEFT_BLOCK_X;
+  if (nearBottomLeft) return true;
   var handle = document.getElementById('bottom-handle');
   var bar = document.getElementById('bottom-bar');
   var handleRect = handle ? handle.getBoundingClientRect() : null;
-  var barRect = bar ? bar.getBoundingClientRect() : null;
   var overHandle = !!(handleRect && ex >= handleRect.left - 28 && ex <= handleRect.right + 28 && ey >= handleRect.top - 18 && ey <= handleRect.bottom + 22);
+  if (overHandle) return true;
   var barActive = !!((bar && bar.classList.contains('visible') && !bar.classList.contains('soft-hidden')) || document.body.classList.contains('controls-visible'));
+  var barRect = (barActive && bar) ? bar.getBoundingClientRect() : null;
   var overBarLeft = !!(barActive && barRect && ex >= barRect.left - 22 && ex <= Math.min(barRect.left + 300, barRect.right + 22) && ey >= barRect.top - 28 && ey <= barRect.bottom + 22);
-  return nearBottomLeft || overHandle || overBarLeft;
+  return overBarLeft;
 }
 function isSecondaryPlaylistSafeBandPoint(ex, ey, H) {
   return ey > playlistPanelEdgeTopGutter(H) && ey < H - playlistPanelEdgeBottomGutter(H) &&
@@ -405,7 +408,7 @@ function processPeekPanelsPointerMove(e) {
     updateShelfHoverCueFromPointer(e);
     updateShelfCardHoverSelection(e);
     var ppOnImm = isPlaylistPanelActiveState(pp);
-    var ppRectImm = pp ? pp.getBoundingClientRect() : { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 };
+    var ppRectImm = (ppOnImm && pp) ? pp.getBoundingClientRect() : { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 };
     var inQueueTriggerImm = isPlaylistEdgeTrigger(ex, ey, H, e.target);
     var inQueuePanelImm = isPlaylistPanelPanelHit(pp, ppRectImm, ex, ey);
     var inQueueBridgeImm = isPlaylistPanelBridgeHit(pp, ppRectImm, ex, ey, H);
@@ -426,28 +429,29 @@ function processPeekPanelsPointerMove(e) {
   updateShelfCardHoverSelection(e);
   // 搜索 (上): 顶部 48px 内进入; 已显示时鼠标在 280px 内保留
   var saOn = sa.classList.contains('peek');
-  var saRect = sa.getBoundingClientRect();
+  var saRect = saOn ? sa.getBoundingClientRect() : null;
   var searchFocused = document.activeElement === $input;
   var uploadTip = document.getElementById('upload-tip');
   var uploadTipOpen = !!(uploadTip && uploadTip.classList.contains('show'));
   var uploadImportOpen = typeof isUploadImportActive === 'function' && isUploadImportActive();
-  var inSearchPanel = saOn && ex >= saRect.left - 24 && ex <= saRect.right + 24 && ey >= saRect.top - 22 && ey <= saRect.bottom + 42;
+  var inSearchPanel = !!(saOn && saRect && ex >= saRect.left - 24 && ex <= saRect.right + 24 && ey >= saRect.top - 22 && ey <= saRect.bottom + 42);
   if (ey < 66 || inSearchPanel || searchFocused || uploadTipOpen || uploadImportOpen) setPeek(sa, true, 'search');
   else if ((saOn || isSearchPeekRevealPending()) && !emptyHomeActive) setPeek(sa, false, 'search');
   // 控制台: 右下角触发；一旦面板出现，就按真实面板矩形保留显示
   var fpOn = fp.classList.contains('peek') || fp.classList.contains('show');
-  var fpRect = fp.getBoundingClientRect();
-  var fab = document.getElementById('fx-fab');
+  var nearFxCorner = diyPlayerMode && (fpOn || (ex >= W - 120 && ey >= H - 160));
+  var fpRect = (diyPlayerMode && fpOn) ? fp.getBoundingClientRect() : null;
+  var fab = nearFxCorner ? document.getElementById('fx-fab') : null;
   var fabRect = fab ? fab.getBoundingClientRect() : { left: W, right: W, top: H, bottom: H };
-  var inFxPanel = fpOn && ex >= fpRect.left - 24 && ex <= fpRect.right + 24 && ey >= fpRect.top - 24 && ey <= fpRect.bottom + 24;
-  var inFxFab = ex >= fabRect.left - 18 && ex <= fabRect.right + 18 && ey >= fabRect.top - 18 && ey <= fabRect.bottom + 18;
-  var inFxBridge = fpOn && ex >= Math.min(fpRect.left, fabRect.left) - 18 && ex <= W && ey >= fpRect.bottom - 10 && ey <= fabRect.bottom + 18;
+  var inFxPanel = !!(fpOn && fpRect && ex >= fpRect.left - 24 && ex <= fpRect.right + 24 && ey >= fpRect.top - 24 && ey <= fpRect.bottom + 24);
+  var inFxFab = !!(nearFxCorner && fab && ex >= fabRect.left - 18 && ex <= fabRect.right + 18 && ey >= fabRect.top - 18 && ey <= fabRect.bottom + 18);
+  var inFxBridge = !!(fpOn && fpRect && ex >= Math.min(fpRect.left, fabRect.left) - 18 && ex <= W && ey >= fpRect.bottom - 10 && ey <= fabRect.bottom + 18);
   if (!diyPlayerMode) inFxPanel = inFxFab = inFxBridge = false;
   if (inFxFab || inFxPanel || inFxBridge) setPeek(fp, true, 'fx');
   else if (fpOn) setPeek(fp, false, 'fx');
   // 歌单/队列 DOM 面板只在左侧明确停留时出现，避免和右侧 3D 架抢焦点
   var ppOn = isPlaylistPanelActiveState(pp);
-  var ppRect = pp.getBoundingClientRect();
+  var ppRect = ppOn ? pp.getBoundingClientRect() : { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 };
   var inQueueTrigger = isPlaylistEdgeTrigger(ex, ey, H, e.target);
   var inQueuePanel = isPlaylistPanelPanelHit(pp, ppRect, ex, ey);
   var inQueueBridge = isPlaylistPanelBridgeHit(pp, ppRect, ex, ey, H);

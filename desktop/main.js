@@ -6,8 +6,17 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 const systemMemory = require('./system-memory');
-const { ensureWinNativeHelper, formatMousePollerBoundsCommand } = require('./win-native-helper');
-const { createTaskbarControls, registerMediaKeyShortcuts } = require('./taskbar-controls');
+const { ensureWinNativeHelper, formatMousePollerBoundsCommand, runWinNativeHelperJson } = require('./win-native-helper');
+const { createTaskbarControls, registerMediaKeyShortcuts, unregisterMediaKeyShortcuts } = require('./taskbar-controls');
+const {
+  TRAY_POPOVER_SIZE,
+  clampWindowPositionToWorkArea,
+  computeTrayPopoverBounds,
+  createTrayBlurGuard,
+  normalizeTrayMiniAction,
+  resolveTrayPopoverTopMostLevel,
+  shouldReassertTrayPopoverTopMost,
+} = require('./tray-popover');
 const {
   WallpaperEngineLibrary,
   registerWallpaperEngineScheme,
@@ -74,6 +83,17 @@ let appQuitCleanupPromise = null;
 let appQuitCleanupComplete = false;
 let mainWindowCloseFlushArmed = false;
 let tray = null;
+let trayPopoverWindow = null;
+let trayPopoverPinned = false;
+let trayPopoverExpanded = false;
+let trayPopoverReady = false;
+let trayPopoverShowPending = false;
+let trayPopoverLastState = null;
+let trayPopoverLastAnchor = null;
+const trayPopoverBlurGuard = createTrayBlurGuard({ suppressMs: 280 });
+let trayPopoverTopMostGuardTimer = null;
+let trayPopoverTopMostReassertTimers = [];
+let trayPopoverTopMostApplying = false;
 let startupCompleted = false;
 let startupErrorReported = false;
 let localServerStartPromise = null;
@@ -125,6 +145,7 @@ const FULLSCREEN_VISIBILITY_CHECK_MS = 5000;
 const WINDOWS_WM_SYSCOMMAND = 0x0112;
 const WINDOWS_SC_MINIMIZE = 0xF020;
 const CACHE_SETTINGS_FILE = 'cache-settings.json';
+let cachedDefaultCacheRootPath = '';
 const LYRIC_CACHE_VERSION = 1;
 const LYRIC_CACHE_MAX_BYTES = 96 * 1024 * 1024;
 const LYRIC_CACHE_ENTRY_MAX_BYTES = 1024 * 1024;
@@ -151,6 +172,7 @@ const STARTUP_QA_USER_DATA_PATH = (() => {
 const STABLE_USER_DATA_PATH = STARTUP_QA_USER_DATA_PATH || path.join(app.getPath('appData'), APP_NAME);
 fs.mkdirSync(STABLE_USER_DATA_PATH, { recursive: true });
 app.setPath('userData', STABLE_USER_DATA_PATH);
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
 const INITIAL_CACHE_SETTINGS = ensureCacheDirectories(readCacheSettings());
 const loginEasterEggGate = new LoginEasterEggGate({
   userDataPath: STABLE_USER_DATA_PATH,
@@ -164,12 +186,16 @@ const NATIVE_HELPER_TEMP_PATH = INITIAL_CACHE_SETTINGS.nativePath;
 fs.mkdirSync(NATIVE_HELPER_TEMP_PATH, { recursive: true });
 process.env.MINERADIO_NATIVE_TEMP_DIR = NATIVE_HELPER_TEMP_PATH;
 systemMemory.setNativeTempPath(NATIVE_HELPER_TEMP_PATH);
-const localMusicLibrary = new LocalMusicLibrary({ userDataPath: STABLE_USER_DATA_PATH });
+const localMusicLibrary = gotSingleInstanceLock
+  ? new LocalMusicLibrary({ userDataPath: STABLE_USER_DATA_PATH })
+  : null;
 const builtInPlaylistLibrary = new BuiltInPlaylistLibrary({ userDataPath: STABLE_USER_DATA_PATH });
 const localMusicImportCapabilities = new Map();
 const WALLPAPER_ENGINE_RECORDED_LOOPS_DIR = path.join(NATIVE_HELPER_TEMP_PATH, 'wallpaper-engine-recorded-loops-v2');
 const LEGACY_WALLPAPER_ENGINE_RECORDED_LOOPS_DIR = path.join(NATIVE_HELPER_TEMP_PATH, 'wallpaper-engine-recorded-loops');
-fs.promises.rm(LEGACY_WALLPAPER_ENGINE_RECORDED_LOOPS_DIR, { recursive: true, force: true }).catch(() => {});
+if (gotSingleInstanceLock) {
+  fs.promises.rm(LEGACY_WALLPAPER_ENGINE_RECORDED_LOOPS_DIR, { recursive: true, force: true }).catch(() => {});
+}
 const wallpaperEngineLibrary = new WallpaperEngineLibrary({
   userDataPath: STABLE_USER_DATA_PATH,
   recordedLoopPath: WALLPAPER_ENGINE_RECORDED_LOOPS_DIR,
@@ -292,20 +318,21 @@ function cacheSettingsConfigPath() {
 }
 
 function defaultCacheRootPath() {
+  if (cachedDefaultCacheRootPath) return cachedDefaultCacheRootPath;
   const dDrive = 'D:\\';
-  return fs.existsSync(dDrive)
+  cachedDefaultCacheRootPath = fs.existsSync(dDrive)
     ? path.join(dDrive, 'MineradioCache')
     : path.join(app.getPath('userData'), 'cache');
+  return cachedDefaultCacheRootPath;
 }
 
 function normalizeCacheRootPath(value) {
-  const fallback = defaultCacheRootPath();
   const candidate = String(value || '').trim();
-  if (!candidate) return fallback;
+  if (!candidate) return defaultCacheRootPath();
   try {
     return path.resolve(candidate);
   } catch (_) {
-    return fallback;
+    return defaultCacheRootPath();
   }
 }
 
@@ -318,6 +345,7 @@ function normalizeCacheSettings(value) {
     chromiumPath: path.join(rootPath, 'chromium'),
     beatmapsPath: path.join(rootPath, 'beatmaps'),
     nativePath: path.join(rootPath, 'native-helper-temp'),
+    coversPath: path.join(rootPath, 'covers'),
   };
 }
 
@@ -357,6 +385,7 @@ function ensureCacheDirectories(settings) {
     fs.mkdirSync(chromiumSessionDataPath(normalized), { recursive: true });
     fs.mkdirSync(normalized.beatmapsPath, { recursive: true });
     fs.mkdirSync(normalized.nativePath, { recursive: true });
+    fs.mkdirSync(normalized.coversPath, { recursive: true });
     return normalized;
   } catch (error) {
     // A removed, sleeping, or temporarily inaccessible custom drive must not
@@ -369,6 +398,7 @@ function ensureCacheDirectories(settings) {
     fs.mkdirSync(chromiumSessionDataPath(fallback), { recursive: true });
     fs.mkdirSync(fallback.beatmapsPath, { recursive: true });
     fs.mkdirSync(fallback.nativePath, { recursive: true });
+    fs.mkdirSync(fallback.coversPath, { recursive: true });
     return fallback;
   }
 }
@@ -511,7 +541,6 @@ for (const [name, value] of CHROMIUM_SAFE_PERFORMANCE_SWITCHES) appendChromiumSw
 for (const [name, value, envName] of CHROMIUM_OPT_IN_PERFORMANCE_SWITCHES) {
   if (process.env[envName] === '1') appendChromiumSwitch(name, value);
 }
-const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
 const QQ_LOGIN_COOKIE_PRIORITY = [
   'uin',
@@ -565,7 +594,9 @@ function findOpenPort(startPort) {
 
       tester.once('error', (err) => {
         if (err.code === 'EADDRINUSE' || err.code === 'EACCES') {
-          tryPort(port + 1);
+          // 3000 被常见开发服务器占用时，跳至高区专属冷门端口段，避免与 3001/3002 连环冲突
+          const nextPort = port === 3000 ? 31381 : (port + 1);
+          tryPort(nextPort);
           return;
         }
         reject(err);
@@ -1591,7 +1622,67 @@ function sendGlobalHotkeyAction(action) {
 // ==================================================================
 //  任务栏播放控制：全局媒体键 + 缩略图工具栏按钮 + 任务栏进度条
 // ==================================================================
+const LOCAL_STORAGE_MIRROR_FILE = 'local-storage-mirror.json';
+const LOCAL_STORAGE_MIRROR_MAX_BYTES = 6 * 1024 * 1024;
+let storageMirrorWriteChain = Promise.resolve();
+
+function getStorageMirrorPath() {
+  return path.join(app.getPath('userData'), LOCAL_STORAGE_MIRROR_FILE);
+}
+
+ipcMain.on('mineradio-storage-mirror-read-sync', (event) => {
+  try {
+    if (!isTrustedMainWindowIpc(event)) {
+      event.returnValue = null;
+      return;
+    }
+    const file = getStorageMirrorPath();
+    if (!fs.existsSync(file)) {
+      event.returnValue = null;
+      return;
+    }
+    const stat = fs.statSync(file);
+    if (!stat || !stat.isFile() || stat.size <= 0 || stat.size > LOCAL_STORAGE_MIRROR_MAX_BYTES) {
+      event.returnValue = null;
+      return;
+    }
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    event.returnValue = (parsed && typeof parsed.entries === 'object') ? parsed : null;
+  } catch (_) {
+    event.returnValue = null;
+  }
+});
+
+ipcMain.on('mineradio-storage-mirror-write', (event, payload = {}) => {
+  try {
+    if (!isTrustedMainWindowIpc(event)) return;
+    const rawEntries = payload && payload.entries;
+    if (!rawEntries || typeof rawEntries !== 'object' || Array.isArray(rawEntries)) return;
+    const cleanEntries = {};
+    let totalChars = 0;
+    for (const [k, v] of Object.entries(rawEntries)) {
+      if (typeof k !== 'string' || !k.startsWith('mineradio-') || typeof v !== 'string') continue;
+      totalChars += k.length + v.length;
+      if (totalChars > LOCAL_STORAGE_MIRROR_MAX_BYTES) return;
+      cleanEntries[k] = v;
+    }
+    const text = JSON.stringify({ version: 1, updatedAt: Date.now(), entries: cleanEntries });
+    const file = getStorageMirrorPath();
+    const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    storageMirrorWriteChain = storageMirrorWriteChain
+      .then(async () => {
+        await fs.promises.mkdir(path.dirname(file), { recursive: true });
+        await fs.promises.writeFile(temp, text, 'utf8');
+        await fs.promises.rename(temp, file);
+      })
+      .catch(() => {
+        fs.promises.unlink(temp).catch(() => {});
+      });
+  } catch (_) {}
+});
+
 let taskbarControls = null;
+let lastTrayPlaybackSignature = '';
 const MEDIA_ICON_DIR = path.join(__dirname, 'assets', 'media');
 
 function initTaskbarMediaControls() {
@@ -1615,6 +1706,18 @@ function initTaskbarMediaControls() {
     });
     ipcMain.on('mineradio-taskbar-playback-state', (_event, payload = {}) => {
       if (taskbarControls) taskbarControls.applyState(payload);
+      if (tray) {
+        const sig = [
+          payload && payload.playing === true ? '1' : '0',
+          String(payload && payload.title || ''),
+          String(payload && payload.artist || ''),
+          payload && payload.desktopLyrics === true ? '1' : '0',
+        ].join('|');
+        if (sig !== lastTrayPlaybackSignature) {
+          lastTrayPlaybackSignature = sig;
+          createOrUpdateTray();
+        }
+      }
     });
   }
   const registeredMediaKeys = registerMediaKeyShortcuts({
@@ -1943,7 +2046,21 @@ function isZoomShortcutInput(input) {
 }
 
 function focusMainWindow() {
-  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (!appQuitting) {
+      createWindow()
+        .then(() => {
+          if (mainWindow && !mainWindow.isDestroyed()) focusMainWindow();
+        })
+        .catch((error) => {
+          console.warn('[FocusMainWindow] recreate failed:', error && error.message || error);
+        });
+      return true;
+    }
+    return false;
+  }
+  if (!trayPopoverPinned) hideTrayPopover(true);
+  clearMainWindowMinimizeIntent(mainWindow);
   mainWindow.__mineradioIntentionalHide = false;
   markMainWindowExpectedVisible(mainWindow, true, 'focus-main-window');
   const desktopMode = fullDesktopModeRuntime.getStatus('focus-main-window');
@@ -1956,9 +2073,435 @@ function focusMainWindow() {
   if (mainWindow.isMinimized()) mainWindow.restore();
   if (!mainWindow.isVisible()) mainWindow.show();
   resetMainWindowZoom();
-  mainWindow.focus();
+  try { mainWindow.moveTop(); } catch (_) {}
+  if (!mainWindow.isFullScreen()) {
+    try {
+      mainWindow.setAlwaysOnTop(true);
+      mainWindow.focus();
+      mainWindow.setAlwaysOnTop(false);
+    } catch (_) {
+      try { mainWindow.focus(); } catch (_) {}
+    }
+  } else {
+    try { mainWindow.focus(); } catch (_) {}
+  }
+  if (trayPopoverPinned && trayPopoverWindow && !trayPopoverWindow.isDestroyed() && trayPopoverWindow.isVisible()) {
+    applyTrayPopoverTopMost(trayPopoverWindow, { moveTop: true });
+  }
   sendWindowState(mainWindow);
   return true;
+}
+
+function clearTrayPopoverTopMostTimers() {
+  if (trayPopoverTopMostGuardTimer) {
+    clearInterval(trayPopoverTopMostGuardTimer);
+    trayPopoverTopMostGuardTimer = null;
+  }
+  if (trayPopoverTopMostReassertTimers.length) {
+    for (const timer of trayPopoverTopMostReassertTimers) {
+      clearTimeout(timer);
+    }
+    trayPopoverTopMostReassertTimers = [];
+  }
+}
+
+function applyTrayPopoverTopMost(win = trayPopoverWindow, options = {}) {
+  if (!win || win.isDestroyed() || trayPopoverTopMostApplying) return false;
+  const level = resolveTrayPopoverTopMostLevel(trayPopoverPinned);
+  const shouldMoveTop = options.moveTop !== false;
+  trayPopoverTopMostApplying = true;
+  try {
+    if (trayPopoverPinned && typeof win.isMinimized === 'function' && win.isMinimized()) {
+      try { win.restore(); } catch (_) {}
+      try { win.showInactive(); } catch (_) {}
+    }
+    try {
+      win.setAlwaysOnTop(true, level);
+    } catch (_) {
+      try { win.setAlwaysOnTop(true); } catch (__) {}
+    }
+    try {
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    } catch (_) {}
+    if (shouldMoveTop && win.isVisible()) {
+      try { win.moveTop(); } catch (_) {}
+    }
+    return true;
+  } finally {
+    trayPopoverTopMostApplying = false;
+  }
+}
+
+function reassertPinnedTrayPopoverTopMost(options = {}) {
+  const win = trayPopoverWindow;
+  if (!win || win.isDestroyed()) return false;
+  const shouldReassert = shouldReassertTrayPopoverTopMost({
+    pinned: trayPopoverPinned,
+    visible: win.isVisible(),
+    destroyed: win.isDestroyed(),
+    isAlwaysOnTop: typeof win.isAlwaysOnTop === 'function' ? win.isAlwaysOnTop() : true,
+    isMinimized: typeof win.isMinimized === 'function' ? win.isMinimized() : false,
+    force: options.force === true,
+  });
+  if (!shouldReassert) return false;
+  return applyTrayPopoverTopMost(win, { moveTop: true });
+}
+
+function schedulePinnedTrayPopoverTopMostReassert(delays = [120, 480]) {
+  if (!trayPopoverPinned || !trayPopoverWindow || trayPopoverWindow.isDestroyed()) return;
+  for (const timer of trayPopoverTopMostReassertTimers) {
+    clearTimeout(timer);
+  }
+  trayPopoverTopMostReassertTimers = [];
+  for (const delay of delays) {
+    const timer = setTimeout(() => {
+      trayPopoverTopMostReassertTimers = trayPopoverTopMostReassertTimers.filter((t) => t !== timer);
+      reassertPinnedTrayPopoverTopMost({ force: true });
+    }, delay);
+    trayPopoverTopMostReassertTimers.push(timer);
+  }
+}
+
+function syncTrayPopoverTopMostGuard() {
+  const shouldGuard = !!(
+    trayPopoverPinned
+    && trayPopoverWindow
+    && !trayPopoverWindow.isDestroyed()
+    && trayPopoverWindow.isVisible()
+  );
+  if (!shouldGuard) {
+    clearTrayPopoverTopMostTimers();
+    return;
+  }
+  if (!trayPopoverTopMostGuardTimer) {
+    trayPopoverTopMostGuardTimer = setInterval(() => {
+      if (!trayPopoverPinned || !trayPopoverWindow || trayPopoverWindow.isDestroyed() || !trayPopoverWindow.isVisible()) {
+        clearTrayPopoverTopMostTimers();
+        return;
+      }
+      reassertPinnedTrayPopoverTopMost({ force: false });
+    }, 1200);
+  }
+}
+
+function getTrayPopoverWindowSize() {
+  return {
+    width: TRAY_POPOVER_SIZE.width,
+    height: trayPopoverExpanded ? TRAY_POPOVER_SIZE.expandedHeight : TRAY_POPOVER_SIZE.compactHeight,
+  };
+}
+
+function notifyMainWindowTrayMiniVisibility(visible) {
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.webContents || mainWindow.webContents.isDestroyed()) return;
+  try {
+    mainWindow.webContents.setBackgroundThrottling(visible ? false : MAIN_WINDOW_BACKGROUND_THROTTLING);
+  } catch (_) {}
+  try {
+    mainWindow.webContents.send('mineradio-tray-mini-visibility', { visible: !!visible });
+  } catch (_) {}
+}
+
+function buildTrayMiniPayload(baseState) {
+  const pbState = taskbarControls && typeof taskbarControls.getState === 'function' ? taskbarControls.getState() : null;
+  const desktopMode = fullDesktopModeRuntime.getStatus('tray-mini').enabled === true;
+  const lyricsOn = !!(
+    (desktopLyricsWindow && !desktopLyricsWindow.isDestroyed() && desktopLyricsWindow.isVisible())
+    || (baseState && baseState.desktopLyrics === true)
+    || (pbState && pbState.desktopLyrics === true)
+  );
+  const fallbackTitle = String(pbState && pbState.title || '').trim();
+  const fallbackArtist = String(pbState && pbState.artist || '').trim();
+  const merged = Object.assign({
+    hasTrack: !!fallbackTitle,
+    playing: !!(pbState && pbState.playing === true),
+    title: fallbackTitle,
+    artist: fallbackArtist,
+    cover: '',
+    lyric: '',
+    currentTime: Number(pbState && pbState.currentTime) || 0,
+    duration: Number(pbState && pbState.duration) || 0,
+    liked: false,
+    playMode: 'loop',
+    volume: 0.8,
+    muted: false,
+    queueTotal: 0,
+    queueItems: [],
+    colors: null,
+  }, baseState && typeof baseState === 'object' ? baseState : {});
+  merged.desktopLyrics = lyricsOn;
+  merged.desktopMode = desktopMode;
+  merged.pinned = trayPopoverPinned;
+  merged.expanded = trayPopoverExpanded;
+  return merged;
+}
+
+function pushTrayMiniState(payload) {
+  if (payload && typeof payload === 'object') {
+    trayPopoverLastState = payload;
+  }
+  if (!trayPopoverWindow || trayPopoverWindow.isDestroyed() || !trayPopoverReady) return;
+  try {
+    trayPopoverWindow.webContents.send('mineradio-tray-mini-state', buildTrayMiniPayload(trayPopoverLastState));
+  } catch (_) {}
+}
+
+function captureTrayClickAnchor(clickBounds) {
+  let trayBounds = clickBounds && typeof clickBounds === 'object' ? clickBounds : null;
+  if (!trayBounds && tray && !tray.isDestroyed()) {
+    try { trayBounds = tray.getBounds(); } catch (_) {}
+  }
+  let cursorPoint = null;
+  try {
+    const pt = screen.getCursorScreenPoint();
+    if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) cursorPoint = { x: pt.x, y: pt.y };
+  } catch (_) {}
+  return { trayBounds, cursorPoint };
+}
+
+function resolveTrayPopoverDisplay(useCurrentWindow, anchor) {
+  try {
+    if (useCurrentWindow && trayPopoverWindow && !trayPopoverWindow.isDestroyed()) {
+      return screen.getDisplayMatching(trayPopoverWindow.getBounds());
+    }
+    const tb = anchor && anchor.trayBounds;
+    if (tb && Number(tb.width) > 0 && Number(tb.height) > 0 && (Number(tb.x) !== 0 || Number(tb.y) !== 0)) {
+      return screen.getDisplayMatching({
+        x: Math.round(Number(tb.x)),
+        y: Math.round(Number(tb.y)),
+        width: Math.round(Number(tb.width)),
+        height: Math.round(Number(tb.height)),
+      });
+    }
+    const cursor = (anchor && anchor.cursorPoint) || screen.getCursorScreenPoint();
+    if (cursor && Number.isFinite(cursor.x) && Number.isFinite(cursor.y)) {
+      return screen.getDisplayNearestPoint(cursor);
+    }
+  } catch (_) {}
+  return screen.getPrimaryDisplay();
+}
+
+function positionTrayPopoverWindow(options = {}) {
+  if (!trayPopoverWindow || trayPopoverWindow.isDestroyed()) return;
+  const useCurrent = options.useCurrentBounds === true;
+  const preserveAnchor = options.preserveCurrentAnchor === true;
+  const anchor = options.anchor || trayPopoverLastAnchor || captureTrayClickAnchor(null);
+  const display = resolveTrayPopoverDisplay(useCurrent, anchor);
+  const currentBounds = (useCurrent || preserveAnchor) ? trayPopoverWindow.getBounds() : null;
+  const bounds = computeTrayPopoverBounds({
+    trayBounds: anchor && anchor.trayBounds,
+    cursorPoint: anchor && anchor.cursorPoint,
+    workArea: display.workArea,
+    displayBounds: display.bounds,
+    windowSize: getTrayPopoverWindowSize(),
+    margin: TRAY_POPOVER_SIZE.margin,
+    pinned: trayPopoverPinned && useCurrent,
+    preserveCurrentAnchor: preserveAnchor,
+    currentBounds,
+  });
+  trayPopoverWindow.setBounds(bounds, false);
+}
+
+function clampTrayPopoverToDisplay() {
+  if (!trayPopoverWindow || trayPopoverWindow.isDestroyed() || !trayPopoverWindow.isVisible()) return;
+  const display = resolveTrayPopoverDisplay(true);
+  const clamped = clampWindowPositionToWorkArea(
+    trayPopoverWindow.getBounds(),
+    display.workArea,
+    TRAY_POPOVER_SIZE.margin
+  );
+  trayPopoverWindow.setBounds(clamped, false);
+}
+
+function ensureTrayPopoverWindow() {
+  if (trayPopoverWindow && !trayPopoverWindow.isDestroyed()) return trayPopoverWindow;
+  trayPopoverReady = false;
+  const size = getTrayPopoverWindowSize();
+  trayPopoverWindow = new BrowserWindow({
+    width: size.width,
+    height: size.height,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    title: 'Mineradio Mini',
+    webPreferences: {
+      preload: path.join(__dirname, 'tray-popover-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      backgroundThrottling: false,
+    },
+  });
+  applyTrayPopoverTopMost(trayPopoverWindow, { moveTop: false });
+  trayPopoverWindow.once('ready-to-show', () => {
+    if (!trayPopoverWindow || trayPopoverWindow.isDestroyed()) return;
+    trayPopoverReady = true;
+    pushTrayMiniState();
+    if (trayPopoverShowPending && !appQuitting) {
+      trayPopoverShowPending = false;
+      positionTrayPopoverWindow({ useCurrentBounds: false });
+      trayPopoverWindow.show();
+      applyTrayPopoverTopMost(trayPopoverWindow, { moveTop: true });
+      trayPopoverWindow.focus();
+      syncTrayPopoverTopMostGuard();
+      notifyMainWindowTrayMiniVisibility(true);
+    }
+  });
+  trayPopoverWindow.on('blur', () => {
+    if (trayPopoverPinned) {
+      // 用户切到桌面或打开其他软件时，避免新窗口启动瞬间盖住已钉住的小屏（不抢新窗口焦点）
+      schedulePinnedTrayPopoverTopMostReassert();
+      return;
+    }
+    if (trayPopoverWindow && !trayPopoverWindow.isDestroyed() && trayPopoverWindow.isVisible()) {
+      trayPopoverBlurGuard.markBlurHidden();
+      hideTrayPopover(false);
+    }
+  });
+  trayPopoverWindow.on('always-on-top-changed', (_event, isAlwaysOnTop) => {
+    if (trayPopoverTopMostApplying || !trayPopoverPinned || isAlwaysOnTop) return;
+    setImmediate(() => reassertPinnedTrayPopoverTopMost({ force: true }));
+  });
+  trayPopoverWindow.on('minimize', () => {
+    if (!trayPopoverPinned) return;
+    setImmediate(() => reassertPinnedTrayPopoverTopMost({ force: true }));
+  });
+  trayPopoverWindow.on('closed', () => {
+    clearTrayPopoverTopMostTimers();
+    trayPopoverWindow = null;
+    trayPopoverReady = false;
+    trayPopoverShowPending = false;
+    notifyMainWindowTrayMiniVisibility(false);
+  });
+  trayPopoverWindow.loadURL(overlayUrl('tray-mini.html')).catch((e) => {
+    console.warn('[TrayPopover] load failed:', e.message);
+  });
+  return trayPopoverWindow;
+}
+
+function showTrayPopover(clickBounds) {
+  if (appQuitting) return;
+  trayPopoverLastAnchor = captureTrayClickAnchor(clickBounds);
+  const win = ensureTrayPopoverWindow();
+  if (!win || win.isDestroyed()) return;
+  notifyMainWindowTrayMiniVisibility(true);
+  if (!trayPopoverReady) {
+    trayPopoverShowPending = true;
+    return;
+  }
+  trayPopoverShowPending = false;
+  positionTrayPopoverWindow({
+    useCurrentBounds: trayPopoverPinned && win.isVisible(),
+    anchor: trayPopoverLastAnchor,
+  });
+  if (!win.isVisible()) {
+    win.show();
+  }
+  applyTrayPopoverTopMost(win, { moveTop: true });
+  win.focus();
+  syncTrayPopoverTopMostGuard();
+  pushTrayMiniState();
+}
+
+function hideTrayPopover(force = false) {
+  trayPopoverShowPending = false;
+  clearTrayPopoverTopMostTimers();
+  if (!trayPopoverWindow || trayPopoverWindow.isDestroyed()) return;
+  if (force) trayPopoverBlurGuard.reset();
+  if (trayPopoverWindow.isVisible()) {
+    trayPopoverWindow.hide();
+  }
+  notifyMainWindowTrayMiniVisibility(false);
+}
+
+function toggleTrayPopover(clickBounds) {
+  if (trayPopoverWindow && !trayPopoverWindow.isDestroyed() && trayPopoverWindow.isVisible()) {
+    hideTrayPopover(true);
+    return;
+  }
+  if (trayPopoverBlurGuard.shouldSuppressToggleOpen()) {
+    return;
+  }
+  showTrayPopover(clickBounds);
+}
+
+function destroyTrayPopoverWindow() {
+  clearTrayPopoverTopMostTimers();
+  notifyMainWindowTrayMiniVisibility(false);
+  trayPopoverReady = false;
+  if (trayPopoverWindow && !trayPopoverWindow.isDestroyed()) {
+    try { trayPopoverWindow.destroy(); } catch (_) {}
+  }
+  trayPopoverWindow = null;
+}
+
+function handleTrayMiniAction(rawPayload) {
+  const clean = normalizeTrayMiniAction(rawPayload);
+  if (!clean) return;
+  const action = clean.action;
+
+  if (action === 'hide') {
+    if (!trayPopoverPinned) hideTrayPopover(true);
+    return;
+  }
+  if (action === 'focusMain') {
+    if (!trayPopoverPinned) hideTrayPopover(true);
+    focusMainWindow();
+    return;
+  }
+  if (action === 'togglePin') {
+    trayPopoverPinned = !trayPopoverPinned;
+    if (trayPopoverWindow && !trayPopoverWindow.isDestroyed()) {
+      applyTrayPopoverTopMost(trayPopoverWindow, { moveTop: true });
+    }
+    syncTrayPopoverTopMostGuard();
+    pushTrayMiniState();
+    return;
+  }
+  if (action === 'setExpanded') {
+    if (trayPopoverExpanded !== clean.expanded) {
+      trayPopoverExpanded = clean.expanded;
+      positionTrayPopoverWindow({ useCurrentBounds: true, preserveCurrentAnchor: true });
+    }
+    pushTrayMiniState();
+    return;
+  }
+  if (action === 'moveBy') {
+    if (!trayPopoverPinned || !trayPopoverWindow || trayPopoverWindow.isDestroyed()) return;
+    const cur = trayPopoverWindow.getBounds();
+    const display = resolveTrayPopoverDisplay(true);
+    const next = clampWindowPositionToWorkArea({
+      x: cur.x + clean.dx,
+      y: cur.y + clean.dy,
+      width: cur.width,
+      height: cur.height,
+    }, display.workArea, 4);
+    trayPopoverWindow.setBounds(next, false);
+    return;
+  }
+  if (action === 'exitDesktopMode') {
+    disableFullDesktopMode('tray-mini-exit-desktop-mode').catch((error) => {
+      console.warn('[FullDesktopMode] tray mini exit failed:', error && error.message || error);
+    });
+    return;
+  }
+  if (action === 'quit') {
+    appQuitting = true;
+    app.quit();
+    return;
+  }
+
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('mineradio-tray-mini-action', clean);
+  }
 }
 
 function createOrUpdateTray() {
@@ -1967,8 +2510,11 @@ function createOrUpdateTray() {
     try {
       tray = new Tray(APP_ICON_ICO);
       tray.setToolTip(APP_NAME);
-      tray.on('click', () => focusMainWindow());
-      tray.on('double-click', () => focusMainWindow());
+      tray.on('click', (_event, bounds) => toggleTrayPopover(bounds));
+      tray.on('double-click', () => {
+        hideTrayPopover(true);
+        focusMainWindow();
+      });
     } catch (e) {
       console.warn('Tray init failed:', e.message);
       tray = null;
@@ -1976,8 +2522,34 @@ function createOrUpdateTray() {
     }
   }
   const desktopMode = fullDesktopModeRuntime.getStatus('tray-menu');
+  const pbState = taskbarControls && typeof taskbarControls.getState === 'function' ? taskbarControls.getState() : null;
+  const isPlaying = !!(pbState && pbState.playing === true);
+  const trackTitle = String(pbState && pbState.title || '').trim();
+  const trackArtist = String(pbState && pbState.artist || '').trim();
+  const lyricsOn = !!(
+    (desktopLyricsWindow && !desktopLyricsWindow.isDestroyed() && desktopLyricsWindow.isVisible())
+    || (pbState && pbState.desktopLyrics === true)
+  );
+  const tooltipText = trackTitle
+    ? `${APP_NAME} · ${trackTitle}${trackArtist ? ' - ' + trackArtist : ''}`
+    : APP_NAME;
+  try { tray.setToolTip(tooltipText.slice(0, 120)); } catch (_) {}
+
   const menu = Menu.buildFromTemplate([
+    { label: '迷你小屏', click: () => toggleTrayPopover() },
     { label: `显示 ${APP_NAME}`, click: () => focusMainWindow() },
+    {
+      label: trackTitle ? `当前：${trackTitle.slice(0, 32)}${trackArtist ? ' - ' + trackArtist.slice(0, 20) : ''}` : '当前未在播放',
+      enabled: false,
+    },
+    { type: 'separator' },
+    { label: isPlaying ? '暂停' : '播放', click: () => sendGlobalHotkeyAction('togglePlay') },
+    { label: '上一首', click: () => sendGlobalHotkeyAction('prevTrack') },
+    { label: '下一首', click: () => sendGlobalHotkeyAction('nextTrack') },
+    {
+      label: lyricsOn ? '关闭桌面歌词' : '开启桌面歌词',
+      click: () => sendGlobalHotkeyAction('toggleDesktopLyrics'),
+    },
     {
       label: '退出完整桌面模式',
       visible: desktopMode.enabled === true,
@@ -1995,6 +2567,9 @@ function createOrUpdateTray() {
     },
   ]);
   tray.setContextMenu(menu);
+  if (trayPopoverWindow && !trayPopoverWindow.isDestroyed() && trayPopoverWindow.isVisible()) {
+    pushTrayMiniState();
+  }
 }
 
 function ensureFullDesktopModeRecoveryTray() {
@@ -2008,16 +2583,10 @@ function ensureFullDesktopModeRecoveryTray() {
 }
 
 function releaseFullDesktopModeRecoveryTray() {
-  if (fullDesktopModeRuntime.getStatus('release-recovery-tray').enabled === true) return false;
-  if (closeBehavior === 'tray') {
-    if (tray) createOrUpdateTray();
-    return false;
-  }
   if (tray) {
-    try { tray.destroy(); } catch (_) {}
-    tray = null;
+    createOrUpdateTray();
   }
-  return true;
+  return false;
 }
 
 function startupErrorText(error) {
@@ -2047,18 +2616,45 @@ function startupErrorLogPath() {
   }
 }
 
+let startupStateFlushTimer = null;
+let startupStateWriteQueue = Promise.resolve();
 function writeStartupState(phase, detail = {}) {
   try {
     const now = Date.now();
+    const phaseName = String(phase || 'unknown');
     startupState = {
       ...startupState,
       ...detail,
       pid: process.pid,
-      phase: String(phase || 'unknown'),
+      phase: phaseName,
       updatedAt: now,
-      events: (startupState.events || []).concat({ phase: String(phase || 'unknown'), at: now, ...detail }).slice(-32),
+      events: (startupState.events || []).concat({ phase: phaseName, at: now, ...detail }).slice(-32),
     };
     const file = path.join(app.getPath('userData'), STARTUP_STATE_FILE);
+    // 启动关键阶段保持同步落盘，保证外部 QA / 崩溃诊断立即可读；启动完成后的窗口最小化/恢复走异步防抖落盘，不阻塞 UI
+    const needsSyncWrite = !startupCompleted || phaseName === 'ready' || /error|fail|gone/i.test(phaseName);
+    if (!needsSyncWrite) {
+      if (!startupStateFlushTimer) {
+        startupStateFlushTimer = setTimeout(() => {
+          startupStateFlushTimer = null;
+          const payload = JSON.stringify(startupState, null, 2);
+          const asyncTemp = `${file}.${process.pid}.${Date.now()}.tmp`;
+          startupStateWriteQueue = startupStateWriteQueue
+            .then(async () => {
+              await fs.promises.mkdir(path.dirname(file), { recursive: true });
+              await fs.promises.writeFile(asyncTemp, payload, 'utf8');
+              await fs.promises.rename(asyncTemp, file);
+            })
+            .catch(() => {
+              fs.promises.unlink(asyncTemp).catch(() => {});
+            });
+        }, 350);
+        if (startupStateFlushTimer && typeof startupStateFlushTimer.unref === 'function') {
+          startupStateFlushTimer.unref();
+        }
+      }
+      return true;
+    }
     const tempFile = `${file}.${process.pid}.tmp`;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(tempFile, JSON.stringify(startupState, null, 2), 'utf8');
@@ -3660,6 +4256,9 @@ function broadcastDesktopLyricsEnabledState(enabled) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('mineradio-desktop-lyrics-enabled-state', { enabled: !!enabled });
   }
+  if (trayPopoverWindow && !trayPopoverWindow.isDestroyed() && trayPopoverWindow.isVisible()) {
+    pushTrayMiniState();
+  }
 }
 
 function positionDesktopLyricsWindow(payload = desktopLyricsState, options = {}) {
@@ -3799,7 +4398,35 @@ function hookExplorerRestartForFullDesktop(win) {
   if (process.platform !== 'win32' || !win || win.isDestroyed() || typeof win.hookWindowMessage !== 'function') return;
   if (win.__mineradioTaskbarCreatedHookPending || win.__mineradioTaskbarCreatedMessageId) return;
   win.__mineradioTaskbarCreatedHookPending = true;
-  const script = `
+  const applyHookMessageId = (messageId) => {
+    if (win.isDestroyed() || !Number.isInteger(messageId) || messageId <= 0) return false;
+    try {
+      win.hookWindowMessage(messageId, () => {
+        setTimeout(() => {
+          reassertPinnedTrayPopoverTopMost({ force: true });
+          reconcileFullDesktopMode('explorer-restarted').catch((reconcileError) => {
+            console.warn('[FullDesktopMode] Explorer restart reconcile failed:', reconcileError && reconcileError.message || reconcileError);
+          });
+        }, 650);
+      });
+      win.__mineradioTaskbarCreatedMessageId = messageId;
+      return true;
+    } catch (hookError) {
+      console.warn('[FullDesktopMode] Explorer restart hook failed:', hookError && hookError.message || hookError);
+      return false;
+    }
+  };
+  runWinNativeHelperJson(['--register-window-message', 'TaskbarCreated'], {
+    tempDir: NATIVE_HELPER_TEMP_PATH,
+    timeoutMs: 4000,
+  }).then((rawId) => {
+    const helperMessageId = Number.parseInt(String(rawId == null ? '' : rawId).trim(), 10);
+    if (Number.isInteger(helperMessageId) && helperMessageId > 0) {
+      win.__mineradioTaskbarCreatedHookPending = false;
+      applyHookMessageId(helperMessageId);
+      return;
+    }
+    const script = `
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
@@ -3810,27 +4437,18 @@ public static class MineradioShellMessage {
 "@
 [MineradioShellMessage]::RegisterWindowMessage("TaskbarCreated")
 `;
-  execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
-    windowsHide: true,
-    timeout: 5000,
-    env: { ...process.env, TEMP: NATIVE_HELPER_TEMP_PATH, TMP: NATIVE_HELPER_TEMP_PATH },
-  }, (error, stdout) => {
+    execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+      windowsHide: true,
+      timeout: 5000,
+      env: { ...process.env, TEMP: NATIVE_HELPER_TEMP_PATH, TMP: NATIVE_HELPER_TEMP_PATH },
+    }, (error, stdout) => {
+      win.__mineradioTaskbarCreatedHookPending = false;
+      if (error || win.isDestroyed()) return;
+      const psMessageId = Number.parseInt(String(stdout || '').trim(), 10);
+      applyHookMessageId(psMessageId);
+    });
+  }).catch(() => {
     win.__mineradioTaskbarCreatedHookPending = false;
-    if (error || win.isDestroyed()) return;
-    const messageId = Number.parseInt(String(stdout || '').trim(), 10);
-    if (!Number.isInteger(messageId) || messageId <= 0) return;
-    try {
-      win.hookWindowMessage(messageId, () => {
-        setTimeout(() => {
-          reconcileFullDesktopMode('explorer-restarted').catch((reconcileError) => {
-            console.warn('[FullDesktopMode] Explorer restart reconcile failed:', reconcileError && reconcileError.message || reconcileError);
-          });
-        }, 650);
-      });
-      win.__mineradioTaskbarCreatedMessageId = messageId;
-    } catch (hookError) {
-      console.warn('[FullDesktopMode] Explorer restart hook failed:', hookError && hookError.message || hookError);
-    }
   });
 }
 
@@ -3908,6 +4526,9 @@ async function closeWallpaperWindow(reason = 'disabled') {
 
 function closeOverlayWindows(reason = 'overlay-close') {
   closeDesktopLyricsWindow();
+  if (reason === 'main-window-closed') {
+    destroyTrayPopoverWindow();
+  }
   return closeWallpaperWindow(reason).catch((error) => {
     console.warn('[FullDesktopMode] close failed:', error && error.message || error);
   });
@@ -4583,6 +5204,7 @@ ipcMain.handle('mineradio-wallpaper-engine-record-loop-start', async (event, pay
     if (!raisedTopTemporarily || !win || win.isDestroyed()) return;
     raisedTopTemporarily = false;
     try { win.setAlwaysOnTop(hadAlwaysOnTop); } catch (_) { }
+    reassertPinnedTrayPopoverTopMost({ force: true });
   };
   try {
     if (!isTrustedWallpaperEngineIpc(event)) return { ok: false, error: 'WALLPAPER_ENGINE_UNTRUSTED_CALLER' };
@@ -4928,10 +5550,7 @@ ipcMain.handle('desktop-window-get-close-behavior', () => {
 
 ipcMain.handle('desktop-window-set-close-behavior', (_event, behavior) => {
   closeBehavior = normalizeCloseBehavior(behavior);
-  if (closeBehavior === 'tray') createOrUpdateTray();
-  else if (fullDesktopModeRuntime.getStatus('close-behavior-changed').enabled !== true) {
-    releaseFullDesktopModeRecoveryTray();
-  }
+  createOrUpdateTray();
   return { ok: true, behavior: closeBehavior };
 });
 
@@ -5178,6 +5797,25 @@ ipcMain.handle('mineradio-desktop-lyrics-move-by', async (_event, dx, dy) => {
   }
 });
 
+ipcMain.on('mineradio-tray-mini-state', (event, payload) => {
+  if (!isTrustedMainWindowIpc(event)) return;
+  pushTrayMiniState(payload);
+});
+
+ipcMain.on('mineradio-tray-mini-action', (event, payload) => {
+  if (!trayPopoverWindow || trayPopoverWindow.isDestroyed() || event.sender !== trayPopoverWindow.webContents) return;
+  handleTrayMiniAction(payload);
+});
+
+ipcMain.on('mineradio-tray-mini-ready', (event) => {
+  if (!trayPopoverWindow || trayPopoverWindow.isDestroyed() || event.sender !== trayPopoverWindow.webContents) return;
+  trayPopoverReady = true;
+  pushTrayMiniState();
+  if (trayPopoverWindow.isVisible()) {
+    notifyMainWindowTrayMiniVisibility(true);
+  }
+});
+
 ipcMain.handle('mineradio-wallpaper-set-enabled', async (event, enabled, payload) => {
   try {
     if (!isTrustedMainWindowIpc(event)) return { ok: false, enabled: false, error: 'WALLPAPER_UNTRUSTED_SENDER' };
@@ -5220,6 +5858,7 @@ function configureLocalServerEnvironment(port) {
   process.env.HOST = '127.0.0.1';
   process.env.PORT = String(port);
   process.env.MINERADIO_BEAT_CACHE_DIR = cacheSettings.beatmapsPath;
+  process.env.MINERADIO_COVER_CACHE_DIR = cacheSettings.coversPath || path.join(cacheSettings.rootPath, 'covers');
   process.env.CUEFIELD_FEEDBACK_FILE = path.join(STABLE_USER_DATA_PATH, 'cuefield-feedback.jsonl');
   process.env.COOKIE_FILE = path.join(STABLE_USER_DATA_PATH, '.cookie');
   process.env.QQ_COOKIE_FILE = path.join(STABLE_USER_DATA_PATH, '.qq-cookie');
@@ -5338,6 +5977,22 @@ function removeDeprecatedKugouVipEvidenceFiles() {
 }
 
 function migrateLegacyAuthStorage() {
+  const migrationDoneMarker = path.join(STABLE_USER_DATA_PATH, '.user-data-migration-v2.done');
+  const legacyRootFiles = [
+    '.kugou-vip-evidence.json',
+    '.cookie',
+    '.qq-cookie',
+    '.kugou-cookie',
+    '.qishui-cookie',
+    '.qishui-token',
+    '.spotify-token.json',
+  ];
+  const hasAnyLegacyRootFile = legacyRootFiles.some((name) => {
+    try { return fs.existsSync(path.join(__dirname, '..', name)); } catch (_) { return false; }
+  });
+  if (!hasAnyLegacyRootFile && fs.existsSync(migrationDoneMarker)) {
+    return;
+  }
   removeDeprecatedKugouVipEvidenceFiles();
   migrateMisplacedAppOwnedFiles();
   try {
@@ -5436,6 +6091,9 @@ function migrateLegacyAuthStorage() {
   } catch (e) {
     console.warn('Spotify config migration skipped:', e.message);
   }
+  try {
+    fs.writeFileSync(path.join(STABLE_USER_DATA_PATH, '.user-data-migration-v2.done'), String(Date.now()), 'utf8');
+  } catch (_) {}
 }
 
 async function ensureLocalServerStarted() {
@@ -5941,6 +6599,9 @@ async function createWindowOnce() {
     markMainWindowExpectedVisible(win, true, 'show');
     if (fullDesktopModeHostVisibilityTransitionDepth > 0) return;
     sendWindowState(win);
+    if (taskbarControls && taskbarControls.getState()) {
+      taskbarControls.applyState(taskbarControls.getState(), { forceButtons: true });
+    }
     resumeWallpaperEngineForVisibleHost(win, 'show');
   });
   win.on('hide', () => {
@@ -5952,7 +6613,10 @@ async function createWindowOnce() {
     }
     scheduleAppMemoryTrim('hide', 2200);
   });
-  win.on('focus', () => sendWindowState(win));
+  win.on('focus', () => {
+    sendWindowState(win);
+    reassertPinnedTrayPopoverTopMost({ force: true });
+  });
   win.on('blur', () => sendWindowState(win));
   win.on('move', () => {
     updateMainWindowMinimumSize(win);
@@ -5994,7 +6658,10 @@ async function createWindowOnce() {
       });
       return;
     }
-    if (!appQuitting && closeBehavior === 'tray') {
+    const keepAliveForPinnedTrayMini = !!(
+      trayPopoverWindow && !trayPopoverWindow.isDestroyed() && trayPopoverWindow.isVisible() && trayPopoverPinned
+    );
+    if (!appQuitting && (closeBehavior === 'tray' || keepAliveForPinnedTrayMini)) {
       event.preventDefault();
       win.__mineradioDesktopModeCloseArmed = false;
       createOrUpdateTray();
@@ -6004,7 +6671,9 @@ async function createWindowOnce() {
         if (win.isDestroyed()) return;
         win.hide();
         sendWindowState(win);
-        scheduleAppMemoryTrim('tray-hide', 2200);
+        if (!keepAliveForPinnedTrayMini) {
+          scheduleAppMemoryTrim('tray-hide', 2200);
+        }
       });
       return;
     }
@@ -6140,18 +6809,21 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
-    try {
-      await localMusicLibrary.installProtocol(protocol);
-    } catch (error) {
-      console.warn('[LocalMusic] media protocol unavailable:', error && error.message || error);
-    }
-    try {
-      await wallpaperEngineLibrary.installProtocol(protocol);
-    } catch (error) {
-      console.warn('[Wallpaper Engine] local media protocol unavailable:', error && error.message || error);
-    }
+    // 并行预热本地 HTTP 服务与协议安装，缩短首屏导航等待时间
+    const earlyServerBoot = ensureLocalServerStarted().catch(() => {});
+    await Promise.all([
+      localMusicLibrary.installProtocol(protocol).catch((error) => {
+        console.warn('[LocalMusic] media protocol unavailable:', error && error.message || error);
+      }),
+      wallpaperEngineLibrary.installProtocol(protocol).catch((error) => {
+        console.warn('[Wallpaper Engine] local media protocol unavailable:', error && error.message || error);
+      }),
+    ]);
+    void earlyServerBoot;
     const handleDisplayLayoutChanged = (_event, _display, changedMetrics) => {
       positionDesktopLyricsWindow();
+      clampTrayPopoverToDisplay();
+      reassertPinnedTrayPopoverTopMost({ force: true });
       positionWallpaperWindow(Array.isArray(changedMetrics) ? 'display-metrics-changed' : 'display-layout-changed');
       if (fullDesktopModeRuntime.getStatus('display-layout-clamp').enabled !== true) {
         ensureMainWindowInsideDisplay(mainWindow);
@@ -6165,13 +6837,20 @@ if (!gotSingleInstanceLock) {
     screen.on('display-metrics-changed', handleDisplayLayoutChanged);
     screen.on('display-added', handleDisplayLayoutChanged);
     screen.on('display-removed', handleDisplayLayoutChanged);
-    powerMonitor.on('resume', () => restoreUnexpectedMainWindowVisibility(mainWindow, 'system-resume'));
-    powerMonitor.on('unlock-screen', () => restoreUnexpectedMainWindowVisibility(mainWindow, 'screen-unlock'));
+    powerMonitor.on('resume', () => {
+      restoreUnexpectedMainWindowVisibility(mainWindow, 'system-resume');
+      reassertPinnedTrayPopoverTopMost({ force: true });
+    });
+    powerMonitor.on('unlock-screen', () => {
+      restoreUnexpectedMainWindowVisibility(mainWindow, 'screen-unlock');
+      reassertPinnedTrayPopoverTopMost({ force: true });
+    });
     if (powerMonitor && typeof powerMonitor.on === 'function') {
       powerMonitor.on('on-battery', handlePowerOnBattery);
       powerMonitor.on('on-ac', handlePowerOnAc);
     }
     initTaskbarMediaControls();
+    createOrUpdateTray();
     await createWindow();
   }).catch((e) => reportWindowCreationFailure('Main', e));
 
@@ -6200,7 +6879,9 @@ if (!gotSingleInstanceLock) {
     }
     unregisterFullDesktopEscapeShortcut();
     unregisterMineradioGlobalHotkeys();
+    unregisterMediaKeyShortcuts({ unregister: (accelerator) => globalShortcut.unregister(accelerator) });
     closeDesktopLyricsWindow();
+    destroyTrayPopoverWindow();
     if (localServer && localServer.close) localServer.close();
     if (tray) {
       try { tray.destroy(); } catch (e) {}

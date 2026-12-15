@@ -702,22 +702,36 @@ class WallpaperEngineLibrary {
       }
     }
 
+    const sourceList = Array.from(projectSources.values());
+    const indexedResults = new Array(sourceList.length).fill(null);
+    const SCAN_CONCURRENCY = 12;
+    let scanCursor = 0;
+    const scanWorkers = Array.from({ length: Math.min(SCAN_CONCURRENCY, sourceList.length) }, async () => {
+      while (scanCursor < sourceList.length) {
+        if (this.disposed || generation !== this.generation) break;
+        const idx = scanCursor++;
+        const value = sourceList[idx];
+        try {
+          const indexed = await indexProject(
+            value.projectRoot,
+            value.source,
+            manualPackageByRoot.get(pathKey(value.projectRoot)) || ''
+          );
+          if (!indexed) continue;
+          const loopStat = await this.statRecordedLoop(indexed.item.id);
+          indexed.item.hasRecordedLoop = !!loopStat;
+          indexed.item.recordedLoopUpdatedAt = loopStat ? Math.round(Number(loopStat.mtimeMs) || 0) : 0;
+          indexedResults[idx] = indexed;
+        } catch (_) {}
+      }
+    });
+    await Promise.all(scanWorkers);
+
     const projects = [];
     const nextIndex = new Map();
-    for (const value of projectSources.values()) {
+    for (const indexed of indexedResults) {
       if (this.disposed || generation !== this.generation) break;
-      let indexed = null;
-      try {
-        indexed = await indexProject(
-          value.projectRoot,
-          value.source,
-          manualPackageByRoot.get(pathKey(value.projectRoot)) || ''
-        );
-      } catch (_) { continue; }
       if (!indexed || nextIndex.has(indexed.item.id)) continue;
-      const loopStat = await this.statRecordedLoop(indexed.item.id);
-      indexed.item.hasRecordedLoop = !!loopStat;
-      indexed.item.recordedLoopUpdatedAt = loopStat ? Math.round(Number(loopStat.mtimeMs) || 0) : 0;
       projects.push(indexed.item);
       nextIndex.set(indexed.item.id, indexed.record);
     }

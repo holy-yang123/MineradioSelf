@@ -101,6 +101,8 @@ contextBridge.exposeInMainWorld('desktopWindow', {
   readCurrentFxAutosaveSync: () => ipcRenderer.sendSync('mineradio-current-fx-autosave-read-sync'),
   saveCurrentFxAutosaveSync: (payload) => ipcRenderer.sendSync('mineradio-current-fx-autosave-save-sync', payload || {}),
   saveCurrentFxAutosave: (payload) => ipcRenderer.invoke('mineradio-current-fx-autosave-save', payload || {}),
+  readStorageMirrorSync: () => ipcRenderer.sendSync('mineradio-storage-mirror-read-sync'),
+  writeStorageMirror: (payload) => ipcRenderer.send('mineradio-storage-mirror-write', payload || {}),
   onGlobalHotkey: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const listener = (_event, payload) => callback(payload || {});
@@ -108,6 +110,19 @@ contextBridge.exposeInMainWorld('desktopWindow', {
     return () => ipcRenderer.removeListener('mineradio-global-hotkey', listener);
   },
   updateTaskbarPlaybackState: (payload) => ipcRenderer.send('mineradio-taskbar-playback-state', payload || {}),
+  updateTrayMiniState: (payload) => ipcRenderer.send('mineradio-tray-mini-state', payload || {}),
+  onTrayMiniVisibility: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, payload) => callback(payload || {});
+    ipcRenderer.on('mineradio-tray-mini-visibility', listener);
+    return () => ipcRenderer.removeListener('mineradio-tray-mini-visibility', listener);
+  },
+  onTrayMiniAction: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, payload) => callback(payload || {});
+    ipcRenderer.on('mineradio-tray-mini-action', listener);
+    return () => ipcRenderer.removeListener('mineradio-tray-mini-action', listener);
+  },
   setDesktopLyricsEnabled: (enabled, payload) => ipcRenderer.invoke('mineradio-desktop-lyrics-set-enabled', !!enabled, payload || {}),
   updateDesktopLyrics: (payload) => ipcRenderer.invoke('mineradio-desktop-lyrics-update', payload || {}),
   onDesktopLyricsLockState: (callback) => {
