@@ -464,6 +464,8 @@ function awaitSourceFallbackBudget(promise, recovery) {
 function sourceFallbackProviderTitle(provider) {
   if (provider === 'qq') return 'QQ 音乐';
   if (provider === 'kugou') return '酷狗音乐';
+  if (provider === 'kugouconcept') return '酷狗概念版';
+  if (provider === 'qishui') return '汽水音乐';
   return '网易云';
 }
 function sourceFallbackProviderReady(provider) {
@@ -501,9 +503,11 @@ async function searchAlternatePlatformSong(song, requestedTarget, recovery) {
   if (!query) return null;
   var url = target === 'qq'
     ? '/api/qq/search?keywords=' + encodeURIComponent(query) + '&limit=8'
-    : (target === 'kugou'
+    : ((target === 'kugou' || target === 'kugouconcept')
       ? '/api/kugou/search?keywords=' + encodeURIComponent(query) + '&limit=8'
-      : '/api/search?keywords=' + encodeURIComponent(query) + '&limit=12');
+      : (target === 'qishui'
+        ? '/api/qishui/search?keywords=' + encodeURIComponent(query) + '&limit=8'
+        : '/api/search?keywords=' + encodeURIComponent(query) + '&limit=12'));
   var data = await awaitSourceFallbackBudget(
     apiJson(url, { timeoutMs: SOURCE_FALLBACK_SEARCH_TIMEOUT_MS }),
     recovery
@@ -689,17 +693,34 @@ async function tryAutoPlaybackFallback(song, data, idx, token, opts) {
   if (!opts.startupAutoplay) {
     showSourceFallbackNotice('正在自动换源', fromLabel + ' 当前不可播，正在检查 ' + alternateProviders.map(sourceFallbackProviderTitle).join('、') + ' 的同名同歌手版本。');
   }
-  for (var providerIndex = 0; providerIndex < alternateProviders.length; providerIndex++) {
-    var alternateProvider = alternateProviders[providerIndex];
-    if (!beginSourceFallbackProviderAttempt(recovery, song, alternateProvider)) {
-      if (!sourceFallbackRecoveryCanContinue(recovery)) {
-        return settleSourceFallbackTerminal(idx, token, '自动恢复已达到时间上限，请稍后手动重试。', skipOpts);
-      }
-      continue;
+  // 并行发起所有可尝试备用平台的元数据搜索，再按平台优先级顺序取流与切换，大幅压缩多平台串行等待时间
+  var allowedProviders = [];
+  for (var pIdx = 0; pIdx < alternateProviders.length; pIdx++) {
+    var candProvider = alternateProviders[pIdx];
+    if (beginSourceFallbackProviderAttempt(recovery, song, candProvider)) {
+      allowedProviders.push(candProvider);
+    } else if (!sourceFallbackRecoveryCanContinue(recovery)) {
+      return settleSourceFallbackTerminal(idx, token, '自动恢复已达到时间上限，请稍后手动重试。', skipOpts);
     }
+  }
+  var parallelSearchTasks = Object.create(null);
+  for (var sIdx = 0; sIdx < allowedProviders.length; sIdx++) {
+    (function (prov) {
+      parallelSearchTasks[prov] = Promise.resolve().then(function () {
+        return searchAlternatePlatformSong(song, prov, recovery);
+      }).then(
+        function (value) { return { ok: true, value: value }; },
+        function (error) { return { ok: false, error: error }; }
+      );
+    })(allowedProviders[sIdx]);
+  }
+  for (var providerIndex = 0; providerIndex < allowedProviders.length; providerIndex++) {
+    var alternateProvider = allowedProviders[providerIndex];
     var targetLabel = sourceFallbackProviderTitle(alternateProvider);
     try {
-      var alternate = await searchAlternatePlatformSong(song, alternateProvider, recovery);
+      var searchOutcome = await parallelSearchTasks[alternateProvider];
+      if (!searchOutcome.ok) throw searchOutcome.error;
+      var alternate = searchOutcome.value;
       if (token !== trackSwitchToken) return false;
       if (!sourceFallbackRecoveryCanContinue(recovery)) {
         return settleSourceFallbackTerminal(idx, token, '自动恢复已达到时间上限，请稍后手动重试。', skipOpts);

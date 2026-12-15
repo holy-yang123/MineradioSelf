@@ -97,6 +97,10 @@ function createKugouTtlCache(maxEntries, defaultTtlMs) {
       inflight.set(key, promise);
       return promise;
     },
+    delete(key) {
+      store.delete(key);
+      inflight.delete(key);
+    },
     clear() {
       generation += 1;
       store.clear();
@@ -480,16 +484,18 @@ function kugouMembershipRecordState(value, options) {
       expiresAt: isVip ? vipExpiry.expiresAt || 0 : 0,
     };
   }
-  const isSvip = svipExpiry.future || (svipType > 0 && !svipExpiry.present) ||
+  const productTypeText = String(value && (value.product_type || value.productType) || '').trim().toLowerCase();
+  const baseIsSvip = svipExpiry.future || (svipType > 0 && !svipExpiry.present) ||
     (value && value.isSvip === true && !svipExpiry.present);
-  const isVip = isSvip || vipExpiry.future || (vipType > 0 && !vipExpiry.present) ||
+  const isVip = baseIsSvip || vipExpiry.future || (vipType > 0 && !vipExpiry.present) ||
     (value && value.isVip === true && !vipExpiry.present);
+  const isSvip = baseIsSvip || (isVip && (productTypeText === 'svip' || productTypeText === 'supervip' || productTypeText === 'super_vip'));
   return {
     known,
     isVip,
     isSvip,
     vipType,
-    svipType,
+    svipType: isSvip ? (svipType || vipType || 1) : svipType,
     webRole: 0,
     webRoleKnown: false,
     hasMusicPackage: false,
@@ -708,15 +714,16 @@ function kugouPlaybackCacheScope(auth, membership) {
   return crypto.createHash('sha256').update(identity).digest('hex').slice(0, 20);
 }
 
-function kugouVipCacheKey(auth) {
+function kugouVipCacheKey(auth, platformConfig) {
   auth = auth || {};
+  const concept = isKugouConceptPlatform(platformConfig);
   const identity = [
     String(auth.userid || '0'),
     String(auth.token || ''),
     String(auth.mid || ''),
     String(auth.dfid || ''),
   ].join('\n');
-  return 'vip|' + crypto.createHash('sha256').update(identity).digest('hex');
+  return (concept ? 'vip-concept|' : 'vip|') + crypto.createHash('sha256').update(identity).digest('hex');
 }
 
 function stabilizeKugouVipProbe(cacheKey, payload, auth, now) {
@@ -1691,28 +1698,75 @@ async function fetchKugouWebVipInfo(cookie, auth) {
   }
 }
 
-async function fetchKugouVipInfo(cookie, auth, platformConfig) {
+async function fetchKugouVipInfo(cookie, auth, platformConfig, opts) {
   auth = auth || extractKugouAuth(cookie);
   platformConfig = resolveKugouPlatform(platformConfig);
+  opts = opts || {};
   if (!auth.loggedIn) return null;
-  const cacheKey = kugouVipCacheKey(auth);
+  const concept = isKugouConceptPlatform(platformConfig);
+  const cacheKey = kugouVipCacheKey(auth, platformConfig);
+  if (opts.force) kugouVipCache.delete(cacheKey);
   return kugouVipCache.wrap(cacheKey, (value) => {
     const staleUntil = Number(value && value.__kugouMembershipStaleUntil) || 0;
     if (staleUntil > 0) return Math.max(1000, Math.min(30 * 1000, staleUntil - Date.now()));
     if (value && value.__kugouMembershipUnknown) return 10 * 1000;
     const parsed = normalizeKugouVipPayloadV2(value, { userid: auth.userid });
+    if (concept) return parsed.isVip ? 60 * 1000 : 15 * 1000;
     return parsed.isVip ? 5 * 60 * 1000 : 60 * 1000;
   }, async () => {
-    const webRoleInfo = await fetchKugouWebVipInfo(cookie, auth).catch(() => kugouUnknownWebMembershipPayload());
-    const webMembership = normalizeKugouVipPayloadV2(webRoleInfo, { userid: auth.userid });
-    if (webMembership.membershipKnown) {
-      return stabilizeKugouVipProbe(cacheKey, webRoleInfo, auth);
-    }
-    if (!auth.playbackReady) {
-      return stabilizeKugouVipProbe(cacheKey, webRoleInfo, auth);
+    if (!concept) {
+      const webRoleInfo = await fetchKugouWebVipInfo(cookie, auth).catch(() => kugouUnknownWebMembershipPayload());
+      const webMembership = normalizeKugouVipPayloadV2(webRoleInfo, { userid: auth.userid });
+      if (webMembership.membershipKnown) {
+        return stabilizeKugouVipProbe(cacheKey, webRoleInfo, auth);
+      }
+      if (!auth.playbackReady) {
+        return stabilizeKugouVipProbe(cacheKey, webRoleInfo, auth);
+      }
+    } else if (!auth.playbackReady) {
+      return { __kugouMembershipUnknown: true };
     }
 
-    const attempts = [
+    const attempts = concept ? [
+      () => kugouGatewayRequest('/v1/get_union_vip', {
+        method: 'GET',
+        cookie,
+        platformConfig,
+        baseURL: 'https://kugouvip.kugou.com',
+        params: { busi_type: 'concept' },
+        headers: { Referer: 'https://vip.kugou.com/' },
+      }),
+      () => kugouGatewayRequest('/v1/get_union_vip', {
+        method: 'GET',
+        cookie,
+        platformConfig,
+        router: 'kugouvip.kugou.com',
+        params: { busi_type: 'concept' },
+        headers: { Referer: 'https://vip.kugou.com/' },
+      }),
+      () => kugouGatewayRequest('/v1/vipuser_sub', {
+        method: 'GET',
+        cookie,
+        platformConfig,
+        router: 'kugouvip.kugou.com',
+        params: { busi_type: 'concept' },
+        headers: { Referer: 'https://vip.kugou.com/' },
+      }),
+      () => kugouGatewayRequest('/kugouvip/v2/batch_union_vipinfo', {
+        method: 'GET',
+        cookie,
+        platformConfig,
+        params: { busi_type: 'concept', userids: auth.userid },
+        headers: { Referer: 'https://vip.kugou.com/' },
+      }),
+      () => kugouGatewayRequest('/mobile/vipinfo', {
+        method: 'GET',
+        cookie,
+        platformConfig,
+        params: { plat: 0 },
+        headers: { Referer: 'https://vip.kugou.com/' },
+      }),
+    ] : [
       () => kugouGatewayRequest('/v1/get_union_vip', {
         method: 'GET',
         cookie,
@@ -1760,7 +1814,7 @@ async function fetchKugouVipInfo(cookie, auth, platformConfig) {
     const primary = await Promise.race([
       Promise.resolve().then(attempts[0]).catch(() => null),
       new Promise(resolve => {
-        const timer = setTimeout(() => resolve(null), 1500);
+        const timer = setTimeout(() => resolve(null), concept ? 2000 : 1500);
         if (typeof timer.unref === 'function') timer.unref();
       }),
     ]);
@@ -2451,6 +2505,9 @@ module.exports = {
   handleKugouLikeToggle,
   handleKugouPlaylistAddSong,
   getKugouLoginInfo,
+  fetchKugouVipInfo,
+  normalizeKugouVipPayloadV2,
+  kugouMembershipRights,
   normalizeKugouCookieInput,
   clearKugouSessionCaches,
   kugouCookieObject,

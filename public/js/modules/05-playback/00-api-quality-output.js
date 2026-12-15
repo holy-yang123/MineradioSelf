@@ -198,6 +198,32 @@ function clearPlaybackQualityRuntimeCapForSong(song, provider) {
     updatePlaybackQualityUi();
   }
 }
+// 清除指定平台下所有歌曲的运行时降级上限记录（例如手机看完广告领完概念版 VIP 同步成功后）
+function clearPlaybackQualityRuntimeCapsForProvider(provider) {
+  provider = normalizePlaybackProvider(provider);
+  if (!provider || !playbackQualityRuntimeCaps) return false;
+  var cleared = false;
+  Object.keys(playbackQualityRuntimeCaps).forEach(function (key) {
+    var entry = playbackQualityRuntimeCaps[key];
+    if (entry && entry.provider === provider) {
+      delete playbackQualityRuntimeCaps[key];
+      cleared = true;
+    }
+  });
+  if (cleared) updatePlaybackQualityUi();
+  return cleared;
+}
+function upgradeCurrentKugouConceptQualityAfterVipSync() {
+  var song = Array.isArray(playQueue) && currentIdx >= 0 && currentIdx < playQueue.length ? playQueue[currentIdx] : null;
+  var provider = 'kugouconcept';
+  var hadDowngradeCap = !!(song && songProviderKey(song) === provider && playbackQualityCapValue(song, provider));
+  clearPlaybackQualityRuntimeCapsForProvider(provider);
+  if (!hadDowngradeCap || !canReloadCurrentTrackForQuality()) return false;
+  var preferred = getProviderPlaybackQuality(provider);
+  if (preferred === 'standard') return false;
+  applyPlaybackQualityToCurrentTrack(preferred, provider);
+  return true;
+}
 function playbackBitrateLabel(br) {
   br = Number(br) || 0;
   if (!br) return '';

@@ -16,6 +16,10 @@ const {
   handleKugouPlaylistTracks,
   handleKugouSongUrl,
   handleKugouLyric,
+  fetchKugouVipInfo,
+  normalizeKugouVipPayloadV2,
+  kugouMembershipRights,
+  clearKugouSessionCaches,
 } = require('./kugou-api');
 
 const KUGOU_CONCEPT_APPID = 3116;
@@ -98,39 +102,75 @@ function buildKugouConceptLoginCookie(data) {
   return parts.join('; ');
 }
 
+const KUGOU_CONCEPT_QR_SESSION_TTL_MS = 10 * 60 * 1000;
+const kugouConceptQrSessions = new Map();
+
+function pruneKugouConceptQrSessions(now = Date.now()) {
+  for (const [key, entry] of kugouConceptQrSessions.entries()) {
+    if (!entry || now - entry.createdAt > KUGOU_CONCEPT_QR_SESSION_TTL_MS) {
+      kugouConceptQrSessions.delete(key);
+    }
+  }
+  while (kugouConceptQrSessions.size > 32) {
+    const oldestKey = kugouConceptQrSessions.keys().next().value;
+    if (oldestKey === undefined) break;
+    kugouConceptQrSessions.delete(oldestKey);
+  }
+}
+
 async function handleKugouConceptQrKey() {
+  const mid = createKugouConceptMid('login');
+  const qrcodeTxtPrefix = `https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=${KUGOU_CONCEPT_APPID}&`;
   const json = await kugouConceptWebRequest('/v2/qrcode', {
+    mid,
     type: 1,
     plat: 4,
-    qrcode_txt: `https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=${KUGOU_CONCEPT_APPID}&`,
+    qrcode_txt: qrcodeTxtPrefix,
   });
   const data = json && json.data ? json.data : {};
   const key = String(data.qrcode || data.unikey || data.key || '').trim();
   if (!key) throw new Error('KUGOU_CONCEPT_QR_KEY_FAILED');
-  return { provider: 'kugouconcept', key };
+  const url = `${qrcodeTxtPrefix}qrcode=${encodeURIComponent(key)}`;
+  const rawImg = String(data.qrcode_img || '').trim();
+  const img = /^data:image\/[a-z0-9.+-]+;base64,/i.test(rawImg) ? rawImg : '';
+  pruneKugouConceptQrSessions();
+  kugouConceptQrSessions.set(key, {
+    mid,
+    url,
+    img,
+    createdAt: Date.now(),
+  });
+  return { provider: 'kugouconcept', key, url, img };
 }
 
 async function handleKugouConceptQrCreate(key) {
   const qrKey = String(key || '').trim();
   if (!qrKey) throw new Error('KUGOU_CONCEPT_QR_KEY_REQUIRED');
-  const url = `https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=${encodeURIComponent(qrKey)}`;
-  const img = await QRCode.toDataURL(url, { margin: 1, width: 280 });
+  const session = kugouConceptQrSessions.get(qrKey);
+  const url = (session && session.url)
+    || `https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=${KUGOU_CONCEPT_APPID}&qrcode=${encodeURIComponent(qrKey)}`;
+  const img = (session && session.img)
+    || await QRCode.toDataURL(url, { margin: 1, width: 280 });
   return { provider: 'kugouconcept', key: qrKey, url, img };
 }
 
 async function handleKugouConceptQrCheck(key) {
   const qrKey = String(key || '').trim();
   if (!qrKey) throw new Error('KUGOU_CONCEPT_QR_KEY_REQUIRED');
-  const json = await kugouConceptWebRequest('/v2/get_userinfo_qrcode', {
+  const session = kugouConceptQrSessions.get(qrKey);
+  const reqParams = {
     plat: 4,
     qrcode: qrKey,
-  });
+  };
+  if (session && session.mid) reqParams.mid = session.mid;
+  const json = await kugouConceptWebRequest('/v2/get_userinfo_qrcode', reqParams);
   const data = json && json.data ? json.data : {};
   const status = Number(data.status);
   if (status === 4) {
+    kugouConceptQrSessions.delete(qrKey);
     const cookie = buildKugouConceptLoginCookie(data);
     const auth = extractKugouAuth(cookie);
-    const info = await getKugouConceptLoginInfo(cookie);
+    const info = await getKugouConceptLoginInfo(cookie, { force: true });
     return Object.assign({}, info, {
       status,
       qrStatus: 'success',
@@ -139,6 +179,9 @@ async function handleKugouConceptQrCheck(key) {
       loggedIn: auth.loggedIn || !!(data.token && data.userid),
       playbackKeyReady: auth.playbackReady,
     });
+  }
+  if (status === 0) {
+    kugouConceptQrSessions.delete(qrKey);
   }
   const qrStatus = status === 0 ? 'expired'
     : status === 2 ? 'scanned'
@@ -152,9 +195,20 @@ async function handleKugouConceptQrCheck(key) {
   };
 }
 
-async function getKugouConceptLoginInfo(cookie) {
+async function getKugouConceptLoginInfo(cookie, opts) {
+  opts = opts || {};
   const auth = extractKugouAuth(cookie);
   const nickname = auth.nickname || (auth.loggedIn ? ('酷狗概念版 ' + (auth.userid || '用户')) : '酷狗概念版');
+  const vipProbe = (auth.loggedIn && auth.playbackReady)
+    ? await fetchKugouVipInfo(cookie, auth, KUGOU_PLATFORM_LITE, { force: !!opts.force }).catch(() => null)
+    : null;
+  const vip = normalizeKugouVipPayloadV2(vipProbe, auth);
+  const useLiveVip = !!vip.membershipKnown;
+  const isSvip = useLiveVip ? vip.isSvip : auth.isSvip;
+  const isVip = useLiveVip ? vip.isVip : auth.isVip;
+  const vipLevel = isSvip ? 'svip' : (isVip ? 'vip' : 'none');
+  const vipType = useLiveVip ? vip.vipType : auth.vipType;
+  const svipType = useLiveVip ? vip.svipType : auth.svipType;
   return {
     provider: 'kugouconcept',
     loggedIn: auth.loggedIn,
@@ -163,18 +217,32 @@ async function getKugouConceptLoginInfo(cookie) {
     userId: auth.userid,
     nickname,
     avatar: auth.avatar || '',
-    vipType: auth.vipType,
-    svipType: auth.svipType,
-    vipLevel: auth.vipLevel,
-    isVip: auth.isVip,
-    isSvip: auth.isSvip,
+    vipType,
+    svipType,
+    vipLevel,
+    isVip,
+    isSvip,
+    vipLabel: vipLevel === 'svip' ? 'SVIP' : (vipLevel === 'vip' ? 'VIP' : '无VIP'),
+    membershipKnown: !!vip.membershipKnown,
+    membershipVerified: !!vip.membershipVerified,
+    membershipStale: !!vip.membershipStale,
+    vipSyncState: vip.vipSyncState || (vip.membershipKnown ? 'checked' : 'unknown'),
+    membershipSource: useLiveVip ? (vip.membershipSource || 'kugou-vip-api') : (auth.membershipKnown ? 'kugou-cookie-hint' : 'none'),
+    membershipRights: kugouMembershipRights(Object.assign({}, vip, {
+      isVip,
+      isSvip,
+      vipLevel,
+      playbackReady: auth.playbackReady,
+    })),
+    expiresAt: Number(vip.expiresAt) || 0,
+    vipCheckedAt: vip.membershipKnown ? Date.now() : 0,
     hasCookie: !!cookie,
     hasToken: !!auth.token,
   };
 }
 
 function clearKugouConceptSessionCaches() {
-  // 概念版会话独立存储，当前登录流程无需额外缓存。
+  clearKugouSessionCaches();
 }
 
 async function handleKugouConceptUserPlaylists(cookie) {
