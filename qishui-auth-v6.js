@@ -137,8 +137,36 @@ class QishuiAuthRuntime {
     this.lastPassportRequest = null;
     this.initializing = null;
     this.destroying = false;
+    this.sessionHooksInstalled = false;
+    this.idleCleanupTimer = null;
+    this.appQuitting = false;
     this.mfaNetworkLog = [];
     this.qrGeneration = 0;
+    if (app && typeof app.on === 'function') {
+      this._onBeforeQuit = () => {
+        this.appQuitting = true;
+        this.destroying = true;
+      };
+      app.on('before-quit', this._onBeforeQuit);
+    }
+  }
+
+  _clearIdleCleanupTimer() {
+    if (this.idleCleanupTimer) {
+      clearTimeout(this.idleCleanupTimer);
+      this.idleCleanupTimer = null;
+    }
+  }
+
+  _armIdleCleanup(delayMs = 180000) {
+    this._clearIdleCleanupTimer();
+    this.idleCleanupTimer = setTimeout(() => {
+      this.idleCleanupTimer = null;
+      this.suspend().catch(() => {});
+    }, Math.max(15000, Number(delayMs) || 180000));
+    if (this.idleCleanupTimer && typeof this.idleCleanupTimer.unref === 'function') {
+      this.idleCleanupTimer.unref();
+    }
   }
 
   async initialize() {
@@ -188,6 +216,8 @@ class QishuiAuthRuntime {
   }
 
   _installSessionHooks() {
+    if (this.sessionHooksInstalled) return;
+    this.sessionHooksInstalled = true;
     const authSession = this.authSession;
     authSession.webRequest.onBeforeRequest(
       { urls: [OFFICIAL_BDMS_URL] },
@@ -260,7 +290,7 @@ class QishuiAuthRuntime {
     this.window.setMenuBarVisibility(false);
     this.window.webContents.setUserAgent(UA);
     this.window.on('close', event => {
-      if (this.destroying) return;
+      if (this.destroying || this.appQuitting) return;
       event.preventDefault();
       this.window.webContents.executeJavaScript(
         'window.__qishuiCancelSecondVerify && window.__qishuiCancelSecondVerify()',
@@ -503,7 +533,30 @@ class QishuiAuthRuntime {
     updateConfig({ cookie: buildCookieString(current), msToken: this.msToken });
   }
 
+  async suspend() {
+    this._clearIdleCleanupTimer();
+    const prevDestroying = this.destroying;
+    this.destroying = true;
+    try {
+      if (this.window && !this.window.isDestroyed()) this.window.destroy();
+      this.window = null;
+      this.browserInfo = null;
+      if (this.assetServer) {
+        const srv = this.assetServer;
+        this.assetServer = null;
+        await new Promise(resolve => {
+          try { srv.close(() => resolve()); } catch (_) { resolve(); }
+        });
+      }
+      this.assetBase = '';
+      this.assetToken = crypto.randomBytes(18).toString('hex');
+    } finally {
+      if (!this.appQuitting) this.destroying = prevDestroying;
+    }
+  }
+
   async clear() {
+    this._clearIdleCleanupTimer();
     this.qrGeneration += 1;
     if (this.authSession) {
       await this.authSession.clearStorageData({
@@ -531,12 +584,20 @@ async function initSignEngine() {
 
 async function getQrCode() {
   await initSignEngine();
+  runtime._armIdleCleanup();
   return runtime.getQrCode();
 }
 
 async function checkQrConnect(token) {
   await initSignEngine();
+  runtime._armIdleCleanup();
   return runtime.checkQrConnect(token);
+}
+
+async function suspend() {
+  if (runtime) {
+    await runtime.suspend();
+  }
 }
 
 async function clear() {
@@ -558,6 +619,7 @@ module.exports = {
   initSignEngine,
   getQrCode,
   checkQrConnect,
+  suspend,
   clear,
   constants: { API_BASE, AID, APP_VERSION, AUTH_PARTITION },
 };

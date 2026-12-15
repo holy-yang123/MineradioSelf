@@ -114,6 +114,9 @@ function createQishuiQrLoginBridge(options) {
       confirmedQrToken = token;
       qrPending = false;
       confirmedQrResult = { ...result, data: { ...data, confirmed: true } };
+      if (auth && typeof auth.suspend === 'function') {
+        Promise.resolve(auth.suspend()).catch(() => {});
+      }
       return confirmedQrResult;
     }
     return { ...result, data: { ...data, confirmed } };

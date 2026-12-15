@@ -331,7 +331,7 @@ function providerAvatarSrc(provider, status) {
   var meta = platformMeta(provider);
   var fill = provider === 'qq' ? '#bfd66b' : (provider === 'kugou' ? '#56e0ff' : (provider === 'kugouconcept' ? '#b794ff' : (provider === 'qishui' ? '#45d68f' : (provider === 'spotify' ? '#1ed760' : '#d95b67'))));
   var bg = provider === 'qq' ? '#11150b' : (provider === 'kugou' ? '#071722' : (provider === 'kugouconcept' ? '#140b22' : (provider === 'qishui' ? '#071a12' : (provider === 'spotify' ? '#06140a' : '#180b0f'))));
-  var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" rx="48" fill="' + bg + '"/><circle cx="48" cy="48" r="34" fill="' + fill + '" opacity=".16"/><text x="48" y="56" text-anchor="middle" font-family="Arial, sans-serif" font-size="26" font-weight="700" fill="' + fill + '">' + meta.short + '</text></svg>';
+  var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" rx="28" fill="' + bg + '"/><rect x="3" y="3" width="90" height="90" rx="25" fill="' + fill + '" fill-opacity=".14" stroke="' + fill + '" stroke-opacity=".34" stroke-width="2"/><text x="48" y="57" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="' + (meta.short && meta.short.length > 2 ? '26' : '30') + '" font-weight="800" letter-spacing="1" fill="' + fill + '">' + meta.short + '</text></svg>';
   return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
 }
 function providerMembershipNeedsSync(provider, status) {

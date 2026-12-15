@@ -86,6 +86,29 @@ function markLoginWorkflowConnected(provider) {
     saveAccountProviderVisibleList(list);
   }
 }
+var loginQrActiveProvider = '';
+
+function isEmbeddedQrLoginProvider(provider) {
+  provider = normalizeLoginProviderKey(provider);
+  if (provider === 'kugouconcept' || provider === 'qishui') return true;
+  if (provider === 'netease' && !(window.desktopWindow && typeof window.desktopWindow.openNeteaseMusicLogin === 'function')) return true;
+  return false;
+}
+
+function clearLoginQrPreview(loading) {
+  qrKey = null;
+  loginQrActiveProvider = '';
+  var img = document.getElementById('qr-img');
+  var shell = document.getElementById('qr-shell');
+  if (img) {
+    img.removeAttribute('src');
+    img.alt = '';
+  }
+  if (shell) {
+    shell.classList.toggle('qr-loading', !!loading);
+  }
+}
+
 function setLoginAuthDrawerOpen(open) {
   var drawer = document.getElementById('login-auth-drawer');
   var modal = document.querySelector('#login-modal .dual-login-modal');
@@ -94,6 +117,7 @@ function setLoginAuthDrawerOpen(open) {
   if (!open) {
     loginWorkflowPendingProvider = '';
     try { stopQrPoll(); } catch (e) { }
+    clearLoginQrPreview(false);
   }
 }
 function markLoginNodeConnecting() {
@@ -194,15 +218,28 @@ function scheduleLoginWorkflowEdges(reason) {
     }, delay));
   });
 }
+function maybeAutoRefreshEmbeddedQr(provider) {
+  provider = normalizeLoginProviderKey(provider);
+  if (!isEmbeddedQrLoginProvider(provider)) return;
+  if (isManualCookieOpenForProvider(provider)) return;
+  if (loginQrActiveProvider === provider && qrKey) return;
+  refreshQr();
+}
+
 function selectLoginProviderNode(provider) {
   if (loginProviderClickSuppressed) {
     loginProviderClickSuppressed = false;
     return;
   }
   provider = normalizeLoginProviderKey(provider);
+  var changed = provider !== loginProvider;
   setLoginProvider(provider, true);
-  setLoginAuthDrawerOpen(hasLoginWorkflowConnection(provider) || loginWorkflowPendingProvider === provider);
+  var shouldOpen = hasLoginWorkflowConnection(provider) || loginWorkflowPendingProvider === provider;
+  setLoginAuthDrawerOpen(shouldOpen);
   updateLoginProviderUi();
+  if (shouldOpen && (changed || !qrKey || loginQrActiveProvider !== provider)) {
+    maybeAutoRefreshEmbeddedQr(provider);
+  }
 }
 function connectLoginProviderToMr(provider) {
   provider = normalizeLoginProviderKey(provider);
@@ -496,7 +533,11 @@ function selectLoginMode(mode) {
   }
   setManualCookieOpenForProvider(loginProvider, mode === 'cookie');
   updateLoginProviderUi();
-  setLoginAuthDrawerOpen(hasLoginWorkflowConnection(loginProvider) || loginWorkflowPendingProvider === loginProvider);
+  var shouldOpen = hasLoginWorkflowConnection(loginProvider) || loginWorkflowPendingProvider === loginProvider;
+  setLoginAuthDrawerOpen(shouldOpen);
+  if (shouldOpen && mode !== 'cookie') {
+    maybeAutoRefreshEmbeddedQr(loginProvider);
+  }
 }
 function startSelectedLoginConnection() {
   if (!hasLoginWorkflowConnection(loginProvider) && loginWorkflowPendingProvider !== loginProvider) {
@@ -528,6 +569,11 @@ function connectLoginMode(mode) {
   }
   setManualCookieOpenForProvider(loginProvider, false);
   updateLoginProviderUi();
+  if (isEmbeddedQrLoginProvider(loginProvider)) {
+    clearLoginQrPreview(true);
+    openProviderWebLogin();
+    return;
+  }
   setTimeout(openProviderWebLogin, 120);
 }
 
@@ -601,8 +647,14 @@ function closeLoginModal() {
   closeGsapModal(document.getElementById('login-modal'));
 }
 function setLoginProvider(provider, silent) {
-  loginProvider = normalizeLoginProviderKey(provider);
+  var next = normalizeLoginProviderKey(provider);
+  var changed = next !== loginProvider;
+  loginProvider = next;
   loginRefreshRequestSeq += 1;
+  if (changed) {
+    stopQrPoll();
+    clearLoginQrPreview(false);
+  }
   updateLoginProviderUi();
   if (!silent && document.getElementById('login-modal').classList.contains('show')) refreshQr();
 }
@@ -1077,12 +1129,16 @@ async function refreshQr() {
     return;
   }
   if (loginProvider === 'qishui') {
-    qrKey = null;
+    clearLoginQrPreview(true);
     var qishuiStatus = document.getElementById('qr-status');
     var qishuiImg = document.getElementById('qr-img');
-    if (qishuiImg) qishuiImg.src = '';
+    var qishuiShell = document.getElementById('qr-shell');
     qishuiOAuthBusy = true;
     updateLoginProviderUi();
+    if (qishuiStatus) {
+      qishuiStatus.textContent = '正在生成汽水音乐登录二维码…';
+      qishuiStatus.className = '';
+    }
     try {
       var qishuiQr = await apiJson('/api/qishui/login/qrcode?t=' + Date.now());
       if (!isLoginRefreshCurrent(refreshProvider, refreshSeq)) return;
@@ -1090,6 +1146,8 @@ async function refreshQr() {
         throw new Error((qishuiQr && (qishuiQr.message || qishuiQr.error)) || '生成汽水音乐二维码失败');
       }
       qrKey = qishuiQr.token;
+      loginQrActiveProvider = 'qishui';
+      if (qishuiShell) qishuiShell.classList.remove('qr-loading');
       if (qishuiImg) {
         qishuiImg.src = qishuiQr.qrcode;
         qishuiImg.alt = '汽水音乐登录二维码';
@@ -1101,16 +1159,19 @@ async function refreshQr() {
       startQrPoll();
     } catch (e) {
       if (!isLoginRefreshCurrent(refreshProvider, refreshSeq)) return;
+      if (qishuiShell) qishuiShell.classList.remove('qr-loading');
       if (qishuiStatus) {
         qishuiStatus.textContent = '出错: ' + (e && e.message ? e.message : e);
         qishuiStatus.className = 'fail';
       }
     } finally {
       qishuiOAuthBusy = false;
-      if (isLoginRefreshCurrent(refreshProvider, refreshSeq)) updateLoginProviderUi();
-      if (qishuiStatus && qrKey && isLoginRefreshCurrent(refreshProvider, refreshSeq)) {
-        qishuiStatus.textContent = '请使用抖音 App 扫码并确认登录';
-        qishuiStatus.className = '';
+      if (isLoginRefreshCurrent(refreshProvider, refreshSeq)) {
+        updateLoginProviderUi();
+        if (qishuiStatus && qrKey) {
+          qishuiStatus.textContent = '请使用抖音 App 扫码并确认登录';
+          qishuiStatus.className = '';
+        }
       }
     }
     return;
@@ -1142,22 +1203,32 @@ async function refreshQr() {
     return;
   }
   if (loginProvider === 'kugouconcept') {
-    qrKey = null;
+    clearLoginQrPreview(true);
     var kgcStatus = document.getElementById('qr-status');
     var kgcImg = document.getElementById('qr-img');
-    if (kgcImg) kgcImg.src = '';
+    var kgcShell = document.getElementById('qr-shell');
     kugouConceptQrBusy = true;
     updateLoginProviderUi();
+    if (kgcStatus) {
+      kgcStatus.textContent = '正在生成酷狗概念版二维码…';
+      kgcStatus.className = '';
+    }
     try {
       var kgcKey = await apiJson('/api/kugouconcept/login/qr/key?t=' + Date.now());
       if (!isLoginRefreshCurrent(refreshProvider, refreshSeq)) return;
       if (!kgcKey || !kgcKey.key) throw new Error((kgcKey && (kgcKey.message || kgcKey.error)) || '生成酷狗概念版二维码 key 失败');
       qrKey = kgcKey.key;
-      var kgcQr = await apiJson('/api/kugouconcept/login/qr/create?key=' + encodeURIComponent(qrKey) + '&t=' + Date.now());
-      if (!isLoginRefreshCurrent(refreshProvider, refreshSeq)) return;
-      if (!kgcQr || !kgcQr.img) throw new Error((kgcQr && (kgcQr.message || kgcQr.error)) || '生成酷狗概念版二维码失败');
+      var qrImgSrc = kgcKey.img || '';
+      if (!qrImgSrc) {
+        var kgcQr = await apiJson('/api/kugouconcept/login/qr/create?key=' + encodeURIComponent(qrKey) + '&t=' + Date.now());
+        if (!isLoginRefreshCurrent(refreshProvider, refreshSeq)) return;
+        qrImgSrc = kgcQr && kgcQr.img || '';
+      }
+      if (!qrImgSrc) throw new Error('生成酷狗概念版二维码失败');
+      loginQrActiveProvider = 'kugouconcept';
+      if (kgcShell) kgcShell.classList.remove('qr-loading');
       if (kgcImg) {
-        kgcImg.src = kgcQr.img;
+        kgcImg.src = qrImgSrc;
         kgcImg.alt = '酷狗概念版登录二维码';
       }
       if (kgcStatus) {
@@ -1167,13 +1238,20 @@ async function refreshQr() {
       startQrPoll();
     } catch (e) {
       if (!isLoginRefreshCurrent(refreshProvider, refreshSeq)) return;
+      if (kgcShell) kgcShell.classList.remove('qr-loading');
       if (kgcStatus) {
         kgcStatus.textContent = '出错: ' + (e && e.message ? e.message : e);
         kgcStatus.className = 'fail';
       }
     } finally {
       kugouConceptQrBusy = false;
-      if (isLoginRefreshCurrent(refreshProvider, refreshSeq)) updateLoginProviderUi();
+      if (isLoginRefreshCurrent(refreshProvider, refreshSeq)) {
+        updateLoginProviderUi();
+        if (kgcStatus && qrKey) {
+          kgcStatus.textContent = '请使用酷狗概念版 App 扫码并确认登录';
+          kgcStatus.className = '';
+        }
+      }
     }
     return;
   }
@@ -1188,6 +1266,8 @@ async function refreshQr() {
     }
     return;
   }
+  clearLoginQrPreview(true);
+  var neShell = document.getElementById('qr-shell');
   try {
     var k = await apiJson('/api/login/qr/key');
     if (!isLoginRefreshCurrent(refreshProvider, refreshSeq)) return;
@@ -1196,11 +1276,14 @@ async function refreshQr() {
     var q = await apiJson('/api/login/qr/create?key=' + encodeURIComponent(qrKey));
     if (!isLoginRefreshCurrent(refreshProvider, refreshSeq)) return;
     if (!q.img) throw new Error('生成二维码失败');
+    loginQrActiveProvider = 'netease';
+    if (neShell) neShell.classList.remove('qr-loading');
     document.getElementById('qr-img').src = q.img;
     document.getElementById('qr-status').textContent = '请使用网易云音乐 App 扫码';
     startQrPoll();
   } catch (e) {
     if (!isLoginRefreshCurrent(refreshProvider, refreshSeq)) return;
+    if (neShell) neShell.classList.remove('qr-loading');
     document.getElementById('qr-status').textContent = '出错: ' + e.message;
     document.getElementById('qr-status').className = 'fail';
   }
@@ -1267,6 +1350,8 @@ async function pollKugouConceptQr(generation) {
     var statusCode = Number(result && result.status);
     if (statusCode === 0 || qrStatus === 'expired') {
       stopQrPoll();
+      qrKey = null;
+      loginQrActiveProvider = '';
       if (statusEl) {
         statusEl.textContent = '二维码已过期，请刷新';
         statusEl.className = 'fail';

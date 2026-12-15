@@ -414,11 +414,16 @@ function normalizeKugouConceptLoginStatus(info) {
     stale: !!info.stale
   });
 }
-async function refreshKugouConceptLoginStatus() {
+async function refreshKugouConceptLoginStatus(options) {
+  if (options === true) options = { forceVip: true };
+  options = options || {};
   try {
-    var info = await apiJson('/api/kugouconcept/login/status?t=' + Date.now());
+    var query = '/api/kugouconcept/login/status?t=' + Date.now() + (options.forceVip ? '&forceVip=1' : '');
+    var info = await apiJson(query);
     var prevLogged = !!kugouConceptLoginStatus.loggedIn;
+    var prevVip = prevLogged && providerVipLevel('kugouconcept', kugouConceptLoginStatus) !== 'none';
     kugouConceptLoginStatus = normalizeKugouConceptLoginStatus(info);
+    var nextVip = !!kugouConceptLoginStatus.loggedIn && providerVipLevel('kugouconcept', kugouConceptLoginStatus) !== 'none';
     auditProviderVipState('kugouconcept', kugouConceptLoginStatus);
     if (!kugouConceptLoginStatus.loggedIn) {
       if (prevLogged || kugouConceptLoginWasLoggedIn) showToast(kugouConceptLoginStatus.stale ? '酷狗概念版登录已失效' : '酷狗概念版已掉登录');
@@ -430,22 +435,52 @@ async function refreshKugouConceptLoginStatus() {
     } else if (kugouConceptLoginStatus.stale) {
       showToast('酷狗概念版登录状态可能已失效');
     }
+    if (kugouConceptLoginStatus.loggedIn && nextVip && !prevVip) {
+      if (prevLogged && typeof upgradeCurrentKugouConceptQualityAfterVipSync === 'function') {
+        upgradeCurrentKugouConceptQualityAfterVipSync();
+      } else if (typeof clearPlaybackQualityRuntimeCapsForProvider === 'function') {
+        clearPlaybackQualityRuntimeCapsForProvider('kugouconcept');
+      }
+    }
     kugouConceptLoginWasLoggedIn = !!kugouConceptLoginStatus.loggedIn;
     if (kugouConceptLoginStatus.loggedIn && !hasPlatformLogin(activeAccountProvider)) activeAccountProvider = 'kugouconcept';
     renderUserBtn();
     return kugouConceptLoginStatus;
   } catch (e) {
     console.warn('Kugou concept login status failed:', e);
-    kugouConceptLoginStatus = normalizeKugouConceptLoginStatus(null);
+    if (kugouConceptLoginStatus && kugouConceptLoginStatus.loggedIn) {
+      kugouConceptLoginStatus = normalizeKugouConceptLoginStatus(Object.assign({}, kugouConceptLoginStatus, {
+        loggedIn: true,
+        stale: true,
+        membershipStale: true,
+      }));
+    } else {
+      kugouConceptLoginStatus = normalizeKugouConceptLoginStatus(null);
+    }
     renderUserBtn();
     return kugouConceptLoginStatus;
   }
 }
+function refreshKugouConceptVipStatusNow(reason) {
+  var now = Date.now();
+  if (now - kugouConceptLoginStatusLastForcedAt < 8000) return Promise.resolve(kugouConceptLoginStatus);
+  kugouConceptLoginStatusLastForcedAt = now;
+  return refreshKugouConceptLoginStatus({ forceVip: true, reason: reason || 'manual' });
+}
 function startKugouConceptLoginStatusAutoRefresh() {
   if (kugouConceptLoginAutoRefreshTimer) clearInterval(kugouConceptLoginAutoRefreshTimer);
   kugouConceptLoginAutoRefreshTimer = setInterval(function () {
-    refreshKugouConceptLoginStatus().catch(function (e) { console.warn('Kugou concept login auto refresh failed:', e); });
+    refreshKugouConceptLoginStatus({ reason: 'auto' }).catch(function (e) { console.warn('Kugou concept login auto refresh failed:', e); });
   }, 45000);
+  if (startKugouConceptLoginStatusAutoRefresh._boundFocusRefresh) return;
+  startKugouConceptLoginStatusAutoRefresh._boundFocusRefresh = true;
+  function refreshOnVisible(reason) {
+    if (document.hidden) return;
+    if (!kugouConceptLoginStatus.loggedIn && !kugouConceptLoginWasLoggedIn) return;
+    refreshKugouConceptVipStatusNow(reason).catch(function (e) { console.warn('Kugou concept VIP foreground refresh failed:', e); });
+  }
+  window.addEventListener('focus', function () { refreshOnVisible('window-focus'); });
+  document.addEventListener('visibilitychange', function () { refreshOnVisible('visibility'); });
 }
 
 function normalizeQishuiLoginStatus(info) {

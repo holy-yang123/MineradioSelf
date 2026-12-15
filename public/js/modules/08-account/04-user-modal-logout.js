@@ -83,6 +83,11 @@ function showUserModal() {
       .then(updateUserModalUi)
       .catch(function (e) { console.warn('QQ VIP modal refresh failed:', e); });
   }
+  if (kugouConceptLoginStatus && kugouConceptLoginStatus.loggedIn && typeof refreshKugouConceptVipStatusNow === 'function') {
+    refreshKugouConceptVipStatusNow('account-modal')
+      .then(updateUserModalUi)
+      .catch(function (e) { console.warn('Kugou concept VIP modal refresh failed:', e); });
+  }
 }
 function closeUserModal() { closeGsapModal(document.getElementById('user-modal')); }
 function setActiveAccountProvider(provider) {
