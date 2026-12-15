@@ -448,11 +448,17 @@ async function decodePodcastDjEnergyRange(audioUrl, opts) {
       'Referer': 'https://music.163.com/',
     };
     if (opts.range) headers.Range = opts.range;
-    const resp = await fetch(audioUrl, { headers });
+    const resp = await fetch(audioUrl, { headers, signal: opts.signal });
     if (!resp.ok && resp.status !== 206) throw new Error('Audio fetch failed: ' + resp.status);
     if (!resp.body) throw new Error('Audio response has no body');
     const reader = resp.body.getReader();
     while (true) {
+      if (opts.signal && opts.signal.aborted) {
+        try { await reader.cancel(); } catch (_) {}
+        const abortErr = new Error('Podcast DJ analysis aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
       const { done, value } = await reader.read();
       if (done) break;
       if (!value || !value.length) continue;
@@ -823,10 +829,17 @@ async function analyzePodcastDjStreamFull(audioUrl, opts) {
         'User-Agent': opts.userAgent || DEFAULT_UA,
         'Referer': 'https://music.163.com/',
       },
+      signal: opts.signal,
     });
     if (!resp.ok || !resp.body) throw new Error('Audio fetch failed: ' + resp.status);
     const reader = resp.body.getReader();
     while (true) {
+      if (opts.signal && opts.signal.aborted) {
+        try { await reader.cancel(); } catch (_) {}
+        const abortErr = new Error('Podcast DJ analysis aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
       const { done, value } = await reader.read();
       if (done) break;
       if (!value || !value.length) continue;
@@ -857,8 +870,86 @@ async function analyzePodcastDjStreamFull(audioUrl, opts) {
   return map;
 }
 
+function analyzePodcastDjInWorker(mode, audioUrl, opts = {}) {
+  let workerThreads = null;
+  try {
+    workerThreads = require('worker_threads');
+  } catch (_) {
+    workerThreads = null;
+  }
+  if (!workerThreads || !workerThreads.isMainThread) {
+    return mode === 'intro'
+      ? analyzePodcastDjIntro(audioUrl, opts)
+      : analyzePodcastDjStream(audioUrl, opts);
+  }
+  return new Promise((resolve, reject) => {
+    const safeOpts = {
+      durationSec: opts.durationSec,
+      introSec: opts.introSec,
+      userAgent: opts.userAgent,
+      preferQualityFullStream: opts.preferQualityFullStream,
+    };
+    let settled = false;
+    const worker = new workerThreads.Worker(__filename, {
+      workerData: { __mineradioDjWorker: true, mode, audioUrl, opts: safeOpts },
+    });
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      worker.terminate().catch(() => {});
+      const abortErr = new Error('Podcast DJ worker aborted');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+    };
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        onAbort();
+        return;
+      }
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+    }
+    const cleanup = () => {
+      if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+    };
+    worker.once('message', (msg) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (msg && msg.ok) resolve(msg.map);
+      else reject(new Error((msg && msg.error) || 'DJ worker failed'));
+    });
+    worker.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    });
+    worker.once('exit', (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('DJ worker exited unexpectedly with code ' + code));
+    });
+  });
+}
+
+try {
+  const wt = require('worker_threads');
+  if (wt && !wt.isMainThread && wt.workerData && wt.workerData.__mineradioDjWorker) {
+    const { mode, audioUrl, opts } = wt.workerData;
+    const task = mode === 'intro'
+      ? analyzePodcastDjIntro(audioUrl, opts)
+      : analyzePodcastDjStream(audioUrl, opts);
+    Promise.resolve(task).then(
+      (map) => wt.parentPort.postMessage({ ok: true, map }),
+      (err) => wt.parentPort.postMessage({ ok: false, error: (err && err.message) || String(err) })
+    );
+  }
+} catch (_) {}
+
 module.exports = {
   analyzePodcastDjStream,
   analyzePodcastDjIntro,
+  analyzePodcastDjInWorker,
   buildBeatMapFromLowEnergy,
 };

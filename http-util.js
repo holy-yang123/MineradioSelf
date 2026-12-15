@@ -18,12 +18,26 @@ function httpRequestText(targetUrl, opts, body) {
       if (error) reject(error);
       else resolve(value);
     };
+    const timeoutMs = Math.max(250, Number(opts.timeoutMs) || 10000);
+    const maxBytes = Math.max(64 * 1024, Number(opts.maxBytes) || 16 * 1024 * 1024);
     const req = lib.request(u, {
       method: opts.method || 'GET',
       headers: opts.headers || {},
+      timeout: timeoutMs,
     }, response => {
       const chunks = [];
-      response.on('data', chunk => chunks.push(chunk));
+      let totalBytes = 0;
+      response.on('data', chunk => {
+        totalBytes += chunk.length;
+        if (totalBytes > maxBytes) {
+          const err = new Error('HTTP response exceeded maxBytes (' + maxBytes + ')');
+          err.code = 'ERR_HTTP_BODY_TOO_LARGE';
+          req.destroy(err);
+          finish(err);
+          return;
+        }
+        chunks.push(chunk);
+      });
       response.on('error', error => finish(error));
       response.on('aborted', () => finish(new Error(opts.abortedMessage || 'Response aborted')));
       response.on('end', () => {
@@ -40,7 +54,6 @@ function httpRequestText(targetUrl, opts, body) {
       });
     });
     // wall-clock deadline 兜底 DNS/TLS 建连与慢速流；socket 超时兜底无响应连接
-    const timeoutMs = Math.max(250, Number(opts.timeoutMs) || 10000);
     const timeoutError = () => {
       const error = new Error(opts.timeoutMessage || 'Request timeout');
       if (opts.timeoutCode) error.code = opts.timeoutCode;

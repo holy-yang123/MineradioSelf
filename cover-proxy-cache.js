@@ -224,29 +224,35 @@ function createCoverProxyCache(options = {}) {
         await fs.promises.mkdir(cacheDir, { recursive: true });
         const entries = await fs.promises.readdir(cacheDir, { withFileTypes: true });
         const discovered = [];
-        for (const dirent of entries) {
-          if (!dirent.isFile()) continue;
-          const filePath = path.join(cacheDir, dirent.name);
-          if (dirent.name.endsWith('.tmp')) {
-            await fs.promises.unlink(filePath).catch(() => {});
-            continue;
+        const fileEntries = entries.filter((d) => d.isFile());
+        const CONCURRENCY = 16;
+        let cursor = 0;
+        const workers = Array.from({ length: Math.min(CONCURRENCY, fileEntries.length) }, async () => {
+          while (cursor < fileEntries.length) {
+            const dirent = fileEntries[cursor++];
+            const filePath = path.join(cacheDir, dirent.name);
+            if (dirent.name.endsWith('.tmp')) {
+              await fs.promises.unlink(filePath).catch(() => {});
+              continue;
+            }
+            if (!dirent.name.endsWith(CACHE_FILE_EXT)) continue;
+            const key = dirent.name.slice(0, -CACHE_FILE_EXT.length);
+            const meta = await readCacheFileMeta(filePath);
+            if (!meta) {
+              await fs.promises.unlink(filePath).catch(() => {});
+              continue;
+            }
+            discovered.push({
+              key,
+              filePath,
+              size: meta.size,
+              contentType: meta.contentType,
+              url: meta.url,
+              mtimeMs: meta.mtimeMs,
+            });
           }
-          if (!dirent.name.endsWith(CACHE_FILE_EXT)) continue;
-          const key = dirent.name.slice(0, -CACHE_FILE_EXT.length);
-          const meta = await readCacheFileMeta(filePath);
-          if (!meta) {
-            await fs.promises.unlink(filePath).catch(() => {});
-            continue;
-          }
-          discovered.push({
-            key,
-            filePath,
-            size: meta.size,
-            contentType: meta.contentType,
-            url: meta.url,
-            mtimeMs: meta.mtimeMs,
-          });
-        }
+        });
+        await Promise.all(workers);
         discovered.sort((a, b) => a.mtimeMs - b.mtimeMs);
         for (const item of discovered) {
           diskIndex.set(item.key, {
@@ -266,8 +272,12 @@ function createCoverProxyCache(options = {}) {
     await diskInitPromise;
   }
 
+  const pendingDiskWrites = new Map();
+
   async function readFromDisk(key, url) {
     try {
+      const pendingWrite = pendingDiskWrites.get(key);
+      if (pendingWrite) await pendingWrite;
       await ensureDiskInitialized();
       if (diskDisabled || diskLimitBytes <= 0) return null;
       const entry = diskIndex.get(key);
@@ -331,7 +341,7 @@ function createCoverProxyCache(options = {}) {
     });
   }
 
-  async function getOrFetch(url, fetcher) {
+  async function getOrFetch(url, fetcher, fetchOpts) {
     if (typeof url !== 'string' || !url) {
       throw new TypeError('cover url must be a non-empty string');
     }
@@ -346,6 +356,7 @@ function createCoverProxyCache(options = {}) {
     const existingFlight = inFlight.get(key);
     if (existingFlight) return existingFlight;
 
+    const backgroundDiskWrite = Boolean(fetchOpts && fetchOpts.backgroundDiskWrite);
     const workPromise = (async () => {
       const diskHit = await readFromDisk(key, url);
       if (diskHit) {
@@ -357,7 +368,15 @@ function createCoverProxyCache(options = {}) {
       const normalized = normalizeFetchedResponse(raw);
       if (isCacheableResponse(normalized)) {
         setMemory(key, normalized);
-        await writeToDisk(key, url, normalized);
+        const diskTask = writeToDisk(key, url, normalized).catch(() => {});
+        if (backgroundDiskWrite) {
+          const tracked = diskTask.finally(() => {
+            if (pendingDiskWrites.get(key) === tracked) pendingDiskWrites.delete(key);
+          });
+          pendingDiskWrites.set(key, tracked);
+        } else {
+          await diskTask;
+        }
       }
       return normalized;
     })();
@@ -418,7 +437,13 @@ async function handleCoverProxyRequest({
         });
         const contentType = (resp.headers && typeof resp.headers.get === 'function' ? resp.headers.get('content-type') : '') || '';
         const contentLength = resp.headers && typeof resp.headers.get === 'function' ? resp.headers.get('content-length') : null;
+        if (contentLength && Number(contentLength) > 12 * 1024 * 1024) {
+          return { status: 413, contentType: 'text/plain', contentLength: null, buffer: Buffer.alloc(0) };
+        }
         const buffer = Buffer.from(await resp.arrayBuffer());
+        if (buffer.length > 12 * 1024 * 1024) {
+          return { status: 413, contentType: 'text/plain', contentLength: null, buffer: Buffer.alloc(0) };
+        }
         return {
           status: resp.status,
           contentType,
@@ -428,7 +453,7 @@ async function handleCoverProxyRequest({
       } finally {
         clearTimeout(timer);
       }
-    });
+    }, { backgroundDiskWrite: true });
     const rawStatus = Number(result && result.status);
     const status = Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : 502;
     const rawCt = String((result && result.contentType) || '').trim();

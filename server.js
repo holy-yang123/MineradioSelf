@@ -98,7 +98,7 @@ const tls = require('tls');
 const { fileURLToPath } = require('url');
 const { httpRequestText, parseCookieString } = require('./http-util');
 const MODULE_MANIFEST = require('./public/js/module-manifest');
-const { analyzePodcastDjStream, analyzePodcastDjIntro } = lazyRequireMethods('./dj-analyzer', ['analyzePodcastDjStream', 'analyzePodcastDjIntro']);
+const { analyzePodcastDjStream, analyzePodcastDjIntro, analyzePodcastDjInWorker } = lazyRequireMethods('./dj-analyzer', ['analyzePodcastDjStream', 'analyzePodcastDjIntro', 'analyzePodcastDjInWorker']);
 const TrackDecryptor = lazyRequireCtor('./qishui-audio-decryptor/track-decryptor', 'TrackDecryptor');
 const {
   normalizeQQVipPayload: normalizeQQVipPayloadStrict,
@@ -212,7 +212,8 @@ const DEFAULT_QQ_COOKIE_FILE = path.join(__dirname, '.qq-cookie');
 const DEFAULT_KUGOU_COOKIE_FILE = path.join(__dirname, '.kugou-cookie');
 const DEFAULT_KUGOU_CONCEPT_COOKIE_FILE = path.join(__dirname, '.kugou-concept-cookie');
 const DEFAULT_QISHUI_COOKIE_FILE = path.join(__dirname, '.qishui-cookie');
-const BEATMAP_CACHE_DIR = process.env.MINERADIO_BEAT_CACHE_DIR || 'D:\\MineradioCache\\beatmaps';
+const BEATMAP_CACHE_DIR = process.env.MINERADIO_BEAT_CACHE_DIR
+  || (fs.existsSync('D:\\') ? 'D:\\MineradioCache\\beatmaps' : path.join(require('os').tmpdir(), 'mineradio-beatmaps'));
 const CUEFIELD_FEEDBACK_FILE = process.env.CUEFIELD_FEEDBACK_FILE || path.join(__dirname, 'data', 'cuefield-feedback.jsonl');
 const LISTEN_SYNC_JOURNAL_FILE = process.env.MINERADIO_LISTEN_SYNC_FILE || path.join(__dirname, 'data', 'listen-sync-journal.json');
 const LISTEN_SYNC_JOURNAL_LIMIT = 600;
@@ -225,6 +226,7 @@ function getQishuiAudioDecryptor() {
   return qishuiAudioDecryptor;
 }
 const qishuiAudioDecryptCache = new Map();
+const qishuiAudioDecryptInFlight = new Map();
 const QISHUI_AUDIO_DECRYPT_CACHE_MAX_BYTES = 96 * 1024 * 1024;
 let qishuiAudioDecryptCacheBytes = 0;
 let coverProxyCache = null;
@@ -267,16 +269,38 @@ function listenSyncJournalKey(provider, credential, sessionId) {
   return listenSyncAccountKey(provider, credential) + ':' + String(sessionId || '');
 }
 
-function persistListenSyncJournal() {
+let listenSyncPersistTimer = null;
+let listenSyncPersistChain = Promise.resolve();
+
+function trimListenSyncJournalEntries() {
   const entries = Object.entries(listenSyncJournal.entries || {})
     .sort((a, b) => Number(b[1] && b[1].submittedAt || 0) - Number(a[1] && a[1].submittedAt || 0))
     .slice(0, LISTEN_SYNC_JOURNAL_LIMIT);
   listenSyncJournal.entries = Object.fromEntries(entries);
-  const dir = path.dirname(LISTEN_SYNC_JOURNAL_FILE);
-  const temp = LISTEN_SYNC_JOURNAL_FILE + '.tmp-' + process.pid;
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(temp, JSON.stringify(listenSyncJournal, null, 2), 'utf8');
-  fs.renameSync(temp, LISTEN_SYNC_JOURNAL_FILE);
+}
+
+function persistListenSyncJournal() {
+  trimListenSyncJournalEntries();
+  if (listenSyncPersistTimer) return;
+  listenSyncPersistTimer = setTimeout(() => {
+    listenSyncPersistTimer = null;
+    const snapshotText = JSON.stringify(listenSyncJournal, null, 2);
+    const dir = path.dirname(LISTEN_SYNC_JOURNAL_FILE);
+    const temp = LISTEN_SYNC_JOURNAL_FILE + '.tmp-' + process.pid + '-' + Date.now();
+    listenSyncPersistChain = listenSyncPersistChain
+      .then(async () => {
+        await fs.promises.mkdir(dir, { recursive: true });
+        await fs.promises.writeFile(temp, snapshotText, 'utf8');
+        await fs.promises.rename(temp, LISTEN_SYNC_JOURNAL_FILE);
+      })
+      .catch((err) => {
+        fs.promises.unlink(temp).catch(() => {});
+        console.warn('[ListenSyncJournal]', err && err.message || err);
+      });
+  }, 400);
+  if (listenSyncPersistTimer && typeof listenSyncPersistTimer.unref === 'function') {
+    listenSyncPersistTimer.unref();
+  }
 }
 
 function rememberListenSyncSubmission(key, result) {
@@ -316,14 +340,26 @@ function applySystemCertificateAuthorities() {
 applySystemCertificateAuthorities();
 
 const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js':   'application/javascript',
-  '.css':  'text/css',
-  '.json': 'application/json',
-  '.png':  'image/png',
-  '.jpg':  'image/jpeg',
-  '.ico':  'image/x-icon',
-  '.svg':  'image/svg+xml',
+  '.html':  'text/html; charset=utf-8',
+  '.js':    'application/javascript; charset=utf-8',
+  '.css':   'text/css; charset=utf-8',
+  '.json':  'application/json; charset=utf-8',
+  '.png':   'image/png',
+  '.jpg':   'image/jpeg',
+  '.jpeg':  'image/jpeg',
+  '.webp':  'image/webp',
+  '.gif':   'image/gif',
+  '.ico':   'image/x-icon',
+  '.svg':   'image/svg+xml',
+  '.woff2': 'font/woff2',
+  '.woff':  'font/woff',
+  '.ttf':   'font/ttf',
+  '.otf':   'font/otf',
+  '.wasm':  'application/wasm',
+  '.bin':   'application/octet-stream',
+  '.mp3':   'audio/mpeg',
+  '.mp4':   'video/mp4',
+  '.webm':  'video/webm',
 };
 
 // ---------- Cookie 持久化 ----------
@@ -495,31 +531,81 @@ function clearAllRuntimeLoginCredentials(reason) {
 function createCoreBundleHandler(options = {}) {
   const publicDir = options.publicDir || path.join(__dirname, 'public');
   const coreModules = Array.isArray(options.coreModules) ? options.coreModules : MODULE_MANIFEST.coreModules;
+  const isCustomOptions = Boolean(options.publicDir || options.coreModules);
+  const isImmutablePackaged = !isCustomOptions && /\.asar(?:[\\/]|$)/i.test(__dirname);
+  const prebuiltBundlePath = path.join(publicDir, 'js', 'mineradio-core.bundle.js');
+  const execMarker = Buffer.from('\nif (typeof globalThis !== "undefined") globalThis.__MINERADIO_CORE_BUNDLE_EXECUTED = true;\n');
   const cached = { etag: '', body: null };
 
   return function handleCoreBundleRequest(req, res) {
     try {
-      const fingerprintParts = [];
-      const absPaths = [];
-      for (let i = 0; i < coreModules.length; i++) {
-        const relPath = coreModules[i];
-        const absPath = path.join(publicDir, relPath);
-        const stat = fs.statSync(absPath);
-        fingerprintParts.push(relPath + ':' + stat.mtimeMs + ':' + stat.size);
-        absPaths.push(absPath);
+      const referer = String((req && req.headers && req.headers.referer) || '');
+      if (/[?&]rawModules=1(?:&|$)/.test(referer)) {
+        const skipBody = Buffer.from('/* rawModules=1: skipped bundle */\n');
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Length': skipBody.length,
+        });
+        res.end(skipBody);
+        return;
       }
 
-      const hash = crypto.createHash('sha1').update(fingerprintParts.join('|')).digest('hex');
-      const etag = '"' + hash + '"';
-      if (!cached.body || cached.etag !== etag) {
-        const newline = Buffer.from('\n');
-        const chunks = [];
-        for (let i = 0; i < absPaths.length; i++) {
-          if (i > 0) chunks.push(newline);
-          chunks.push(fs.readFileSync(absPaths[i]));
+      if (isImmutablePackaged && cached.body && cached.etag) {
+        const inmFast = String((req && req.headers && req.headers['if-none-match']) || '');
+        const hitFast = inmFast.split(',').map((item) => item.trim().replace(/^W\//, '')).includes(cached.etag);
+        if (hitFast) {
+          res.writeHead(304, { 'ETag': cached.etag, 'Cache-Control': 'public, max-age=3600, must-revalidate' });
+          res.end();
+          return;
         }
-        cached.body = Buffer.concat(chunks);
-        cached.etag = etag;
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600, must-revalidate',
+          'ETag': cached.etag,
+          'Content-Length': cached.body.length,
+        });
+        res.end(cached.body);
+        return;
+      }
+
+      if (isImmutablePackaged && fs.existsSync(prebuiltBundlePath)) {
+        const preStat = fs.statSync(prebuiltBundlePath);
+        if (preStat.isFile() && preStat.size > 0) {
+          const preBody = fs.readFileSync(prebuiltBundlePath);
+          const preHash = crypto.createHash('sha1').update(preBody).digest('hex');
+          cached.etag = '"' + preHash + '"';
+          cached.body = preBody.includes('__MINERADIO_CORE_BUNDLE_EXECUTED')
+            ? preBody
+            : Buffer.concat([preBody, execMarker]);
+        }
+      }
+
+      let etag = cached.etag;
+      if (!isImmutablePackaged || !cached.body) {
+        const fingerprintParts = [];
+        const absPaths = [];
+        for (let i = 0; i < coreModules.length; i++) {
+          const relPath = coreModules[i];
+          const absPath = path.join(publicDir, relPath);
+          const stat = fs.statSync(absPath);
+          fingerprintParts.push(relPath + ':' + stat.mtimeMs + ':' + stat.size);
+          absPaths.push(absPath);
+        }
+
+        const hash = crypto.createHash('sha1').update(fingerprintParts.join('|')).digest('hex');
+        etag = '"' + hash + '"';
+        if (!cached.body || cached.etag !== etag) {
+          const newline = Buffer.from('\n');
+          const chunks = [];
+          for (let i = 0; i < absPaths.length; i++) {
+            if (i > 0) chunks.push(newline);
+            chunks.push(fs.readFileSync(absPaths[i]));
+          }
+          chunks.push(execMarker);
+          cached.body = Buffer.concat(chunks);
+          cached.etag = etag;
+        }
       }
 
       const ifNoneMatch = String((req && req.headers && req.headers['if-none-match']) || '');
@@ -554,17 +640,56 @@ function createCoreBundleHandler(options = {}) {
 const coreBundleHandler = createCoreBundleHandler();
 
 // ---------- 工具 ----------
-function serveStatic(res, filePath) {
-  const ext = path.extname(filePath);
-  fs.readFile(filePath, (err, data) => {
-    if (err) { res.writeHead(404); res.end('Not Found'); return; }
-    res.writeHead(200, {
+function isTrustedLocalOrigin(origin) {
+  const raw = String(origin || '').trim();
+  if (!raw || raw === 'null') return true;
+  return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(raw) || /^file:\/\//i.test(raw);
+}
+function serveStatic(res, filePath, req) {
+  const ext = path.extname(filePath).toLowerCase();
+  fs.stat(filePath, (statErr, stat) => {
+    if (statErr || !stat || !stat.isFile()) {
+      res.writeHead(404);
+      res.end('Not Found');
+      return;
+    }
+    const etag = 'W/"' + stat.size.toString(16) + '-' + Math.floor(stat.mtimeMs).toString(16) + '"';
+    const normalized = filePath.replace(/\\/g, '/');
+    const immutableAsset = /\/(?:vendor|assets\/fonts)\//i.test(normalized);
+    const cacheControl = ext === '.html'
+      ? 'no-cache, must-revalidate'
+      : (immutableAsset ? 'public, max-age=86400, must-revalidate' : 'public, max-age=0, must-revalidate');
+    const ifNoneMatch = String((req && req.headers && req.headers['if-none-match']) || '');
+    if (ifNoneMatch && ifNoneMatch.split(',').map(s => s.trim()).includes(etag)) {
+      res.writeHead(304, {
+        'ETag': etag,
+        'Cache-Control': cacheControl,
+      });
+      res.end();
+      return;
+    }
+    const headers = {
       'Content-Type': MIME[ext] || 'text/plain',
-      'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-      'Pragma': 'no-cache',
-      'Expires': '0',
+      'Cache-Control': cacheControl,
+      'ETag': etag,
+      'Content-Length': stat.size,
+    };
+    if (stat.size > 256 * 1024) {
+      res.writeHead(200, headers);
+      const stream = fs.createReadStream(filePath);
+      stream.on('error', () => {
+        if (!res.headersSent) res.writeHead(500);
+        try { res.end(); } catch (_) {}
+      });
+      stream.pipe(res);
+      return;
+    }
+    fs.readFile(filePath, (err, data) => {
+      if (err) { res.writeHead(404); res.end('Not Found'); return; }
+      headers['Content-Length'] = data.length;
+      res.writeHead(200, headers);
+      res.end(data);
     });
-    res.end(data);
   });
 }
 function sendJSON(res, data, status) {
@@ -2974,13 +3099,21 @@ function qishuiAudioCacheKey(cleanUrl, auth) {
 
 function rememberQishuiDecryptedAudio(key, payload) {
   if (!payload || !Buffer.isBuffer(payload.buffer)) return;
+  const existing = qishuiAudioDecryptCache.get(key);
+  if (existing && Buffer.isBuffer(existing.buffer)) {
+    qishuiAudioDecryptCacheBytes = Math.max(0, qishuiAudioDecryptCacheBytes - existing.buffer.length);
+    qishuiAudioDecryptCache.delete(key);
+  }
   qishuiAudioDecryptCache.set(key, Object.assign({ at: Date.now() }, payload));
   qishuiAudioDecryptCacheBytes += payload.buffer.length;
   while (qishuiAudioDecryptCacheBytes > QISHUI_AUDIO_DECRYPT_CACHE_MAX_BYTES && qishuiAudioDecryptCache.size > 1) {
-    const oldest = [...qishuiAudioDecryptCache.entries()].sort((a, b) => (a[1].at || 0) - (b[1].at || 0))[0];
-    if (!oldest) break;
-    qishuiAudioDecryptCache.delete(oldest[0]);
-    qishuiAudioDecryptCacheBytes -= oldest[1].buffer.length;
+    const oldestKey = qishuiAudioDecryptCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldestVal = qishuiAudioDecryptCache.get(oldestKey);
+    qishuiAudioDecryptCache.delete(oldestKey);
+    if (oldestVal && Buffer.isBuffer(oldestVal.buffer)) {
+      qishuiAudioDecryptCacheBytes = Math.max(0, qishuiAudioDecryptCacheBytes - oldestVal.buffer.length);
+    }
   }
 }
 
@@ -2991,19 +3124,33 @@ async function getQishuiDecryptedAudio(audioUrl) {
   const cached = qishuiAudioDecryptCache.get(key);
   if (cached) {
     cached.at = Date.now();
+    qishuiAudioDecryptCache.delete(key);
+    qishuiAudioDecryptCache.set(key, cached);
     return cached;
   }
-  const up = await fetch(parsed.cleanUrl, { headers: audioProxyHeadersFor(parsed.cleanUrl, '') });
-  if (!up.ok) throw new Error('Qishui encrypted audio fetch failed: HTTP ' + up.status);
-  const encryptedBuffer = Buffer.from(await up.arrayBuffer());
-  const result = getQishuiAudioDecryptor().decrypt({ encryptedBuffer, spadeA: parsed.auth });
-  const payload = {
-    buffer: result.buffer,
-    contentType: result.extension === '.flac' ? 'audio/flac' : 'audio/mp4',
-    extension: result.extension,
-  };
-  rememberQishuiDecryptedAudio(key, payload);
-  return payload;
+  const existingFlight = qishuiAudioDecryptInFlight.get(key);
+  if (existingFlight) return existingFlight;
+
+  const task = (async () => {
+    const up = await fetchWithTimeout(parsed.cleanUrl, { headers: audioProxyHeadersFor(parsed.cleanUrl, '') }, 20000);
+    if (!up.ok) throw new Error('Qishui encrypted audio fetch failed: HTTP ' + up.status);
+    const encryptedBuffer = Buffer.from(await up.arrayBuffer());
+    const result = getQishuiAudioDecryptor().decrypt({ encryptedBuffer, spadeA: parsed.auth });
+    const payload = {
+      buffer: result.buffer,
+      contentType: result.extension === '.flac' ? 'audio/flac' : 'audio/mp4',
+      extension: result.extension,
+    };
+    rememberQishuiDecryptedAudio(key, payload);
+    return payload;
+  })();
+  const managed = task.finally(() => {
+    if (qishuiAudioDecryptInFlight.get(key) === managed) {
+      qishuiAudioDecryptInFlight.delete(key);
+    }
+  });
+  qishuiAudioDecryptInFlight.set(key, managed);
+  return managed;
 }
 
 function sendAudioBuffer(res, buffer, contentType, range) {
@@ -4248,6 +4395,10 @@ async function resolveNeteaseDirectSongUrl(id, loginInfo, qualityPreference) {
           probeBytes: probe.bytes,
           probeMagic: probe.magic,
         };
+        // VIP 专享曲在非 VIP 账号下所有低音质均只返回试听片段，拿到首个有效试听后立即短路，避免多余串行请求
+        if (Number(d && d.fee) === 1 && !(loginInfo && loginInfo.isVip)) {
+          break;
+        }
       }
     } catch (err) {
       lastError = err;
@@ -4758,6 +4909,12 @@ const server = http.createServer(async (req, res) => {
   refreshConfiguredCookieStores(false);
   const url = new URL(req.url, 'http://localhost:' + PORT);
   const pn = url.pathname;
+  const reqOrigin = req && req.headers && req.headers.origin;
+  if (reqOrigin && pn.startsWith('/api/') && pn !== '/api/cover' && !isTrustedLocalOrigin(reqOrigin)) {
+    res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ ok: false, error: 'FORBIDDEN_ORIGIN' }));
+    return;
+  }
 
   if (pn === '/api/spotify' || pn.indexOf('/api/spotify/') === 0) {
     sendJSON(res, { ok: false, error: 'PROVIDER_REMOVED', message: '该平台接口已从 Mineradio 移除。' }, 404);
@@ -5758,7 +5915,8 @@ const server = http.createServer(async (req, res) => {
 
   if (pn === '/api/kugouconcept/login/status') {
     try {
-      sendJSON(res, await getKugouConceptLoginInfo(kugouConceptCookie));
+      const force = url.searchParams.get('forceVip') === '1' || url.searchParams.get('force') === '1';
+      sendJSON(res, await getKugouConceptLoginInfo(kugouConceptCookie, { force }));
     } catch (err) {
       console.error('[KugouConceptLoginStatus]', err);
       sendJSON(res, { provider: 'kugouconcept', loggedIn: false, error: err.message }, 500);
@@ -5777,7 +5935,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       saveKugouConceptCookie(normalized);
-      const info = await getKugouConceptLoginInfo(kugouConceptCookie);
+      const info = await getKugouConceptLoginInfo(kugouConceptCookie, { force: true });
       sendJSON(res, { ...info, saved: true, partial: auth.loggedIn && !auth.playbackReady });
     } catch (err) {
       console.error('[KugouConceptLoginCookie]', err);
@@ -5819,7 +5977,7 @@ const server = http.createServer(async (req, res) => {
       const result = await handleKugouConceptQrCheck(key);
       if (result.loggedIn && result.cookie) {
         saveKugouConceptCookie(result.cookie);
-        const info = await getKugouConceptLoginInfo(kugouConceptCookie);
+        const info = await getKugouConceptLoginInfo(kugouConceptCookie, { force: true });
         sendJSON(res, { ...result, ...info, saved: true });
         return;
       }
@@ -6386,6 +6544,12 @@ const server = http.createServer(async (req, res) => {
   // ---------- 登录: QR Key ----------
   // ---------- 播客 DJ 长音频后端离线锁拍 ----------
   if (pn === '/api/podcast/dj-beatmap') {
+    const abortCtrl = new AbortController();
+    const onReqClose = () => {
+      if (!res.writableEnded) abortCtrl.abort();
+    };
+    req.once('close', onReqClose);
+    res.once('close', onReqClose);
     try {
       const audioUrl = url.searchParams.get('url');
       const durationSec = Math.max(0, Number(url.searchParams.get('duration') || 0) || 0);
@@ -6396,14 +6560,24 @@ const server = http.createServer(async (req, res) => {
       console.log('[PodcastDjBeatmap] start', Math.round(durationSec || 0) + 's');
       const started = Date.now();
       const introSec = Math.max(0, Number(url.searchParams.get('intro') || 0) || 0);
-      const map = introSec
-        ? await analyzePodcastDjIntro(audioUrl, { durationSec, introSec, userAgent: UA })
-        : await analyzePodcastDjStream(audioUrl, { durationSec, userAgent: UA });
+      const map = await analyzePodcastDjInWorker(introSec ? 'intro' : 'stream', audioUrl, {
+        durationSec,
+        introSec,
+        userAgent: UA,
+        signal: abortCtrl.signal,
+      });
+      if (abortCtrl.signal.aborted) return;
       console.log('[PodcastDjBeatmap] done beats:', map.visualBeatCount || 0, 'ms:', Date.now() - started, 'decode:', map.decode || {});
       sendJSON(res, { ok: true, map });
     } catch (err) {
+      if (abortCtrl.signal.aborted || (err && err.name === 'AbortError')) return;
       console.error('[PodcastDjBeatmap]', err);
-      sendJSON(res, { ok: false, error: err.message || String(err) }, 500);
+      if (!res.headersSent) {
+        sendJSON(res, { ok: false, error: err.message || String(err) }, 500);
+      }
+    } finally {
+      req.removeListener('close', onReqClose);
+      res.removeListener('close', onReqClose);
     }
     return;
   }
@@ -6871,11 +7045,12 @@ const server = http.createServer(async (req, res) => {
 
   // ---------- 封面代理 (带 CORS 头, 给 canvas 提取像素用) ----------
   if (pn === '/api/cover') {
+    const rawCoverUrl = url.searchParams.get('url');
     await handleCoverProxyRequest({
-      coverUrl: url.searchParams.get('url'),
+      coverUrl: rawCoverUrl,
       res,
       cache: getCoverProxyCache(),
-      requestHeaders: { 'User-Agent': UA, 'Referer': 'https://music.163.com/' },
+      requestHeaders: audioProxyHeadersFor(rawCoverUrl || '', ''),
       timeoutMs: 12000,
     });
     return;
@@ -6917,7 +7092,17 @@ const server = http.createServer(async (req, res) => {
         while (!clientClosed) {
           const c = await readStreamChunkWithTimeout(reader, 12000);
           if (c.done) break;
-          res.write(c.value);
+          if (!res.write(c.value) && !clientClosed) {
+            await new Promise((resolve) => {
+              const doneDrain = () => {
+                res.removeListener('drain', doneDrain);
+                res.removeListener('close', doneDrain);
+                resolve();
+              };
+              res.once('drain', doneDrain);
+              res.once('close', doneDrain);
+            });
+          }
         }
       } finally {
         res.removeListener('close', closeReader);
@@ -6946,13 +7131,27 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pn === '/favicon.ico') {
-    serveStatic(res, path.join(__dirname, 'build', 'icon.ico'));
+    serveStatic(res, path.join(__dirname, 'build', 'icon.ico'), req);
     return;
   }
 
-  let filePath = pn === '/' ? '/index.html' : pn;
-  filePath = path.join(__dirname, 'public', filePath);
-  serveStatic(res, filePath);
+  let decodedPn = pn;
+  try {
+    decodedPn = decodeURIComponent(pn);
+  } catch (_) {
+    res.writeHead(400);
+    res.end('Bad Request');
+    return;
+  }
+  const publicRoot = path.resolve(__dirname, 'public');
+  const relativeTarget = decodedPn === '/' ? 'index.html' : decodedPn.replace(/^[/\\]+/, '');
+  const filePath = path.resolve(publicRoot, relativeTarget);
+  if (filePath !== publicRoot && !filePath.startsWith(publicRoot + path.sep)) {
+    res.writeHead(403);
+    res.end('Forbidden');
+    return;
+  }
+  serveStatic(res, filePath, req);
 });
 
 server.listen(PORT, HOST, () => {
