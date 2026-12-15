@@ -27,7 +27,8 @@ for (const modulePath of manifest.coreModules) {
 }
 
 const bundle = '// mineradio-core.bundle.js 由 scripts/build-core-bundle.js 生成，请勿手改。\n'
-  + parts.join('\n');
+  + parts.join('\n')
+  + '\nif (typeof globalThis !== "undefined") globalThis.__MINERADIO_CORE_BUNDLE_EXECUTED = true;\n';
 
 fs.writeFileSync(outputPath, bundle, 'utf8');
 console.log('[build-core-bundle] 已合并 ' + parts.length + ' 个模块 -> public/js/mineradio-core.bundle.js (' + Math.round(bundle.length / 1024) + ' KB)');

@@ -353,6 +353,15 @@ function targetMainDesktopOverlayFps(now) {
 var cachedThumbCoverEl = null;
 var lastThumbScale = NaN;
 var lastThumbCoverTrackIdx = -1;
+var wallpaperBackdropFrameCtx = {
+  width: 0,
+  height: 0,
+  orbitTheta: 0,
+  orbitPhi: 0,
+  mouseX: 0,
+  mouseY: 0,
+  dimmed: false
+};
 function resetThumbCoverScaleCache() {
   cachedThumbCoverEl = null;
   lastThumbScale = NaN;
@@ -709,10 +718,12 @@ function animate() {
   var lyricsParticleStepDt = consumeFrameGate(mainFrameGates.lyricsParticles, now, dt, targetMainLyricsParticleFps(now), false, 'lyrics-particles');
   if (lyricsParticleStepDt > 0) tickLyricsParticles();
   if (perfProbe && perfProbe.markSince) perfProbe.markSince('visual.lyrics-particles', lyricsParticlePerfStart);
-  var homeAudioPerfStart = performance.now();
-  var homeAudioStepDt = consumeFrameGate(mainFrameGates.homeAudio, now, dt, targetMainHomeAudioFps(now), false, 'home-audio');
-  if (homeAudioStepDt > 0) updateHomeAudioVisual(homeAudioStepDt);
-  if (perfProbe && perfProbe.markSince) perfProbe.markSince('visual.home-audio', homeAudioPerfStart);
+  if (emptyHomeActive) {
+    var homeAudioPerfStart = performance.now();
+    var homeAudioStepDt = consumeFrameGate(mainFrameGates.homeAudio, now, dt, targetMainHomeAudioFps(now), false, 'home-audio');
+    if (homeAudioStepDt > 0) updateHomeAudioVisual(homeAudioStepDt);
+    if (perfProbe && perfProbe.markSince) perfProbe.markSince('visual.home-audio', homeAudioPerfStart);
+  }
 
   // 电影镜头
   var cameraPerfStart = performance.now();
@@ -748,10 +759,13 @@ function animate() {
   if (backCoverGroup) {
     backCoverGroup.rotation.copy(particles.rotation);
   }
-  var skullPerfStart = performance.now();
-  var skullStepDt = consumeFrameGate(mainFrameGates.skullParticles, now, dt, targetMainSkullParticleFps(now), false, 'skull-particles');
-  if (skullStepDt > 0) updateSkullParticleLayer(skullStepDt);
-  if (perfProbe && perfProbe.markSince) perfProbe.markSince('visual.skull-particles', skullPerfStart);
+  var skullLayerNeedsTick = skullPresetActive || (typeof skullParticleGroup !== 'undefined' && skullParticleGroup && skullParticleGroup.visible);
+  if (skullLayerNeedsTick) {
+    var skullPerfStart = performance.now();
+    var skullStepDt = consumeFrameGate(mainFrameGates.skullParticles, now, dt, targetMainSkullParticleFps(now), false, 'skull-particles');
+    if (skullStepDt > 0) updateSkullParticleLayer(skullStepDt);
+    if (perfProbe && perfProbe.markSince) perfProbe.markSince('visual.skull-particles', skullPerfStart);
+  }
   var sonicPerfStart = performance.now();
   var sonicTopography = window.MineradioSonicTopography;
   if (shouldUpdateVisualPresetModule(sonicTopography, fx)) {
@@ -782,10 +796,12 @@ function animate() {
   var stageLyricsStepDt = consumeFrameGate(mainFrameGates.stageLyrics, now, dt, targetMainStageLyricsFps(now), false, 'stage-lyrics');
   if (stageLyricsStepDt > 0) updateStageLyrics3D(stageLyricsStepDt);
   if (perfProbe && perfProbe.markSince) perfProbe.markSince('visual.stage-lyrics', stageLyricsPerfStart);
-  var desktopOverlayPerfStart = performance.now();
-  var desktopOverlayStepDt = consumeFrameGate(mainFrameGates.desktopOverlay, now, dt, targetMainDesktopOverlayFps(now), false, 'desktop-overlay');
-  if (desktopOverlayStepDt > 0) syncDesktopOverlayState();
-  if (perfProbe && perfProbe.markSince) perfProbe.markSince('desktop.overlay-sync', desktopOverlayPerfStart);
+  if (fx && fx.desktopLyrics) {
+    var desktopOverlayPerfStart = performance.now();
+    var desktopOverlayStepDt = consumeFrameGate(mainFrameGates.desktopOverlay, now, dt, targetMainDesktopOverlayFps(now), false, 'desktop-overlay');
+    if (desktopOverlayStepDt > 0) syncDesktopOverlayState();
+    if (perfProbe && perfProbe.markSince) perfProbe.markSince('desktop.overlay-sync', desktopOverlayPerfStart);
+  }
 
   // 缩略图脉动
   if (currentIdx >= 0) {
@@ -799,17 +815,15 @@ function animate() {
   }
 
   if (window.MineradioWallpaperBackdrop && MineradioWallpaperBackdrop.isActive()) {
-    var backdropDimmed = (typeof shouldDimWallpaperForShelf === 'function' && shouldDimWallpaperForShelf())
-      || (document.body && document.body.classList && document.body.classList.contains('empty-home-visible'));
-    MineradioWallpaperBackdrop.update(dt, {
-      width: window.innerWidth,
-      height: window.innerHeight,
-      orbitTheta: typeof orbit !== 'undefined' && orbit ? (Number(orbit.theta) || 0) : 0,
-      orbitPhi: typeof orbit !== 'undefined' && orbit ? (Number(orbit.phi) || 0) : 0,
-      mouseX: typeof mouseWorld !== 'undefined' && mouseWorld ? (Number(mouseWorld.x) || 0) : 0,
-      mouseY: typeof mouseWorld !== 'undefined' && mouseWorld ? (Number(mouseWorld.y) || 0) : 0,
-      dimmed: backdropDimmed
-    });
+    wallpaperBackdropFrameCtx.width = window.innerWidth;
+    wallpaperBackdropFrameCtx.height = window.innerHeight;
+    wallpaperBackdropFrameCtx.orbitTheta = typeof orbit !== 'undefined' && orbit ? (Number(orbit.theta) || 0) : 0;
+    wallpaperBackdropFrameCtx.orbitPhi = typeof orbit !== 'undefined' && orbit ? (Number(orbit.phi) || 0) : 0;
+    wallpaperBackdropFrameCtx.mouseX = typeof mouseWorld !== 'undefined' && mouseWorld ? (Number(mouseWorld.x) || 0) : 0;
+    wallpaperBackdropFrameCtx.mouseY = typeof mouseWorld !== 'undefined' && mouseWorld ? (Number(mouseWorld.y) || 0) : 0;
+    wallpaperBackdropFrameCtx.dimmed = !!((typeof shouldDimWallpaperForShelf === 'function' && shouldDimWallpaperForShelf())
+      || (document.body && document.body.classList && document.body.classList.contains('empty-home-visible')));
+    MineradioWallpaperBackdrop.update(dt, wallpaperBackdropFrameCtx);
   }
 
   var rendererPerfStart = performance.now();

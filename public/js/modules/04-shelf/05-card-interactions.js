@@ -1,10 +1,14 @@
 // ============================================================
+var sharedShelfPointerRaycaster = null;
+var sharedShelfPointerNdc = null;
 function raycasterFromPointerEvent(e) {
   var mx = (e.clientX / innerWidth) * 2 - 1;
   var my = -(e.clientY / innerHeight) * 2 + 1;
-  var rc = new THREE.Raycaster();
-  rc.setFromCamera(new THREE.Vector2(mx, my), camera);
-  return rc;
+  if (!sharedShelfPointerRaycaster) sharedShelfPointerRaycaster = new THREE.Raycaster();
+  if (!sharedShelfPointerNdc) sharedShelfPointerNdc = new THREE.Vector2();
+  sharedShelfPointerNdc.set(mx, my);
+  sharedShelfPointerRaycaster.setFromCamera(sharedShelfPointerNdc, camera);
+  return sharedShelfPointerRaycaster;
 }
 function pointerCardHit(rc, e, screenPad) {
   if (!shelfManager) return null;

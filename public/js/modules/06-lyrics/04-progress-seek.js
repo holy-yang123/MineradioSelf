@@ -200,10 +200,16 @@ function bindPlaybackProgressEvents(audioEl) {
     var now = Date.now();
     if (!force && now - taskbarLastPushAt < 500) return;
     taskbarLastPushAt = now;
+    var activeSong = (typeof currentLocalSong !== 'undefined' && currentLocalSong)
+      || (typeof playQueue !== 'undefined' && playQueue && typeof currentIdx !== 'undefined' && currentIdx >= 0 && playQueue[currentIdx])
+      || null;
     api.updateTaskbarPlaybackState({
       playing: audioEl === audio && !audioEl.paused && !audioEl.ended,
       currentTime: Number(audioEl.currentTime) || 0,
       duration: Number(audioEl.duration) || 0,
+      title: activeSong ? String(activeSong.name || activeSong.title || '').slice(0, 120) : '',
+      artist: activeSong ? String(activeSong.artist || '').slice(0, 120) : '',
+      desktopLyrics: !!(typeof fx !== 'undefined' && fx && fx.desktopLyrics),
     });
   }
   ['loadedmetadata', 'durationchange', 'timeupdate', 'seeked', 'play', 'pause', 'emptied'].forEach(function (name) {

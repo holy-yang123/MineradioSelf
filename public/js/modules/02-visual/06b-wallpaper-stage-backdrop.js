@@ -85,11 +85,11 @@
     }
   }
 
-  function applyMediaTransform(force) {
+  function applyMediaTransform(force, contextWidth, contextHeight) {
     if (!state.media) return;
     var s = state.settings;
-    var viewW = Math.max(1, window.innerWidth || 1280);
-    var viewH = Math.max(1, window.innerHeight || 720);
+    var viewW = Math.max(1, Number(contextWidth) || window.innerWidth || 1280);
+    var viewH = Math.max(1, Number(contextHeight) || window.innerHeight || 720);
     var ambient = s.ambientMotion && !state.paused ? 1 : 0;
 
     var breathScale = ambient ? (1 + 0.012 * Math.sin(state.time * 0.36)) : 1;
@@ -216,7 +216,7 @@
       }
     }
 
-    applyMediaTransform(false);
+    applyMediaTransform(false, context && context.width, context && context.height);
   }
 
   function isActive() {

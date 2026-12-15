@@ -44,6 +44,7 @@ function jsCheckFiles() {
     if (file.endsWith('.js')) files.push(file);
   });
   addIfExists(path.join(appRoot, 'public', 'js', 'index-loader.js'));
+  addIfExists(path.join(appRoot, 'public', 'js', 'module-manifest.js'));
   walk(path.join(appRoot, 'desktop')).forEach(file => {
     if (file.endsWith('.js')) files.push(file);
   });
@@ -400,14 +401,30 @@ function runQishuiProviderDistributionRegressionCheck() {
   process.stdout.write(result.stdout || '');
 }
 
+function readLoaderAndManifestText() {
+  const loaderText = fs.readFileSync(path.join(appRoot, 'public', 'js', 'index-loader.js'), 'utf8');
+  const manifestPath = path.join(appRoot, 'public', 'js', 'module-manifest.js');
+  const manifestText = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, 'utf8') : '';
+  return loaderText + '\n' + manifestText;
+}
+
 function parseCombinedIndexModules() {
   logStep('Combined index module parse');
   const publicDir = path.join(appRoot, 'public');
-  const loaderPath = path.join(publicDir, 'js', 'index-loader.js');
-  const loader = fs.readFileSync(loaderPath, 'utf8');
-  const match = loader.match(/const modulePaths = \[([\s\S]*?)\];/);
-  if (!match) fail('modulePaths not found in public/js/index-loader.js');
-  const modulePaths = [...match[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
+  const manifestPath = path.join(publicDir, 'js', 'module-manifest.js');
+  let modulePaths = [];
+  if (fs.existsSync(manifestPath)) {
+    const manifest = require(manifestPath);
+    const lazyPaths = Object.values(manifest.lazyGroups || {}).reduce((acc, list) => acc.concat(list || []), []);
+    modulePaths = [...(manifest.coreModules || []), ...lazyPaths];
+  } else {
+    const loaderPath = path.join(publicDir, 'js', 'index-loader.js');
+    const loader = fs.readFileSync(loaderPath, 'utf8');
+    const match = loader.match(/const modulePaths = \[([\s\S]*?)\];/);
+    if (!match) fail('modulePaths not found in public/js/index-loader.js');
+    modulePaths = [...match[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
+  }
+  if (!modulePaths.length) fail('no modulePaths found in module-manifest.js or index-loader.js');
   const combined = modulePaths
     .map(modulePath => fs.readFileSync(path.join(publicDir, modulePath), 'utf8'))
     .join('\n');
@@ -1513,7 +1530,7 @@ function checkPersistentCacheStorageGuard() {
   const mainText = fs.readFileSync(path.join(appRoot, 'desktop', 'main.js'), 'utf8');
   const preloadText = fs.readFileSync(path.join(appRoot, 'desktop', 'preload.js'), 'utf8');
   const lyricText = fs.readFileSync(path.join(appRoot, 'public', 'js', 'modules', '06-lyrics', '00-lyrics-fetch-parse.js'), 'utf8');
-  const loaderText = fs.readFileSync(path.join(appRoot, 'public', 'js', 'index-loader.js'), 'utf8');
+  const loaderText = readLoaderAndManifestText();
   const cacheUiText = fs.readFileSync(path.join(appRoot, 'public', 'js', 'modules', '07-fx', '08-cache-storage-settings.js'), 'utf8');
   const htmlText = fs.readFileSync(path.join(appRoot, 'public', 'index.html'), 'utf8');
   const cssText = fs.readFileSync(path.join(appRoot, 'public', 'css', 'index.css'), 'utf8');
@@ -2988,7 +3005,7 @@ function checkCuefieldAutoMixGuard() {
   logStep('Cuefield AutoMix integration guard');
   const serverText = fs.readFileSync(path.join(appRoot, 'server.js'), 'utf8');
   const desktopText = fs.readFileSync(path.join(appRoot, 'desktop', 'main.js'), 'utf8');
-  const loaderText = fs.readFileSync(path.join(appRoot, 'public', 'js', 'index-loader.js'), 'utf8');
+  const loaderText = readLoaderAndManifestText();
   const htmlText = fs.readFileSync(path.join(appRoot, 'public', 'index.html'), 'utf8');
   const cssText = fs.readFileSync(path.join(appRoot, 'public', 'css', 'index.css'), 'utf8');
   const coreText = fs.readFileSync(path.join(appRoot, 'public', 'js', 'modules', '05-playback', '16-cuefield-automix-core.js'), 'utf8');
@@ -3213,7 +3230,7 @@ function checkInternalBetaPackagingGuard() {
 function checkSonicTopographyPresetGuard() {
   logStep('Sonic topography visual preset guard');
   const indexText = fs.readFileSync(path.join(appRoot, 'public', 'index.html'), 'utf8');
-  const loaderText = fs.readFileSync(path.join(appRoot, 'public', 'js', 'index-loader.js'), 'utf8');
+  const loaderText = readLoaderAndManifestText();
   const coreText = fs.readFileSync(path.join(appRoot, 'public', 'js', 'modules', '00-state', '00-core-stores.js'), 'utf8');
   const defaultsText = fs.readFileSync(path.join(appRoot, 'public', 'js', 'modules', '00-state', '04-fx-defaults.js'), 'utf8');
   const packagedText = fs.readFileSync(path.join(appRoot, 'public', 'js', 'modules', '00-state', '05-packaged-fx-archive.js'), 'utf8');
@@ -5527,7 +5544,7 @@ function checkFxConsoleWorkspaceGuard() {
   const maskTexturePath = path.join(appRoot, 'public', 'js', 'modules', '02-visual', '10-lyrics-mask-textures.js');
   const workspace = fs.readFileSync(workspacePath, 'utf8');
   const panel = fs.readFileSync(panelPath, 'utf8');
-  const loader = fs.readFileSync(loaderPath, 'utf8');
+  const loader = readLoaderAndManifestText();
   const css = fs.readFileSync(cssPath, 'utf8');
   const html = fs.readFileSync(htmlPath, 'utf8');
   const defaults = fs.readFileSync(defaultsPath, 'utf8');

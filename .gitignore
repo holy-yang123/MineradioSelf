@@ -2,6 +2,7 @@
 node_modules/
 
 # Build output
+public/js/mineradio-core.bundle.js
 dist/
 dist-*/
 out/

@@ -32,7 +32,11 @@
     "build/**/*",
     "cuefield/**/*",
     "server.js",
+    "http-util.js",
     "*-api.js",
+    "qishui-auth-v6.js",
+    "qishui-qr-login.js",
+    "qishui-auth-v6/**/*",
     "qishui-audio-decryptor/**/*",
     "dj-analyzer.js",
     "cover-proxy-cache.js",
@@ -44,6 +48,11 @@
     "public/index.html"
   ],
   "asar": true,
+  "asarUnpack": [
+    "build/icon.ico",
+    "desktop/assets/**/*",
+    "qishui-auth-v6/**/*"
+  ],
   "win": {
     "executableName": "Mineradio_Beat",
     "icon": "build/icon.ico",

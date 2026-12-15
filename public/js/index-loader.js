@@ -45,29 +45,33 @@
   var search = (globalScope.location && globalScope.location.search) || '';
   var useRawModules = /[?&]rawModules=1(?:&|$)/.test(search);
 
-  var coreCode = '';
-  var coreFetchStartedAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-  if (!useRawModules) {
-    try {
-      coreCode = readSyncText('/js/mineradio-core.bundle.js', false);
-    } catch (_) {
-      coreCode = '';
+  if (!useRawModules && globalScope.__MINERADIO_CORE_BUNDLE_EXECUTED) {
+    globalScope.__mineradioLoaderStats = { fetchMs: 0, evalMs: 0, nativeScriptTag: true };
+  } else {
+    var coreCode = '';
+    var coreFetchStartedAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    if (!useRawModules) {
+      try {
+        coreCode = readSyncText('/js/mineradio-core.bundle.js', false);
+      } catch (_) {
+        coreCode = '';
+      }
     }
-  }
 
-  if (!coreCode) {
-    coreCode = manifest.coreModules.map(function (modulePath) {
-      return readSyncText(modulePath, true);
-    }).join('\n');
-  }
-  var coreFetchMs = ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - coreFetchStartedAt;
+    if (!coreCode) {
+      coreCode = manifest.coreModules.map(function (modulePath) {
+        return readSyncText(modulePath, true);
+      }).join('\n');
+    }
+    var coreFetchMs = ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - coreFetchStartedAt;
 
-  var coreEvalStartedAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-  injectInlineScript(coreCode, 'mineradio-core-modules.js');
-  var coreEvalMs = ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - coreEvalStartedAt;
-  globalScope.__mineradioLoaderStats = { fetchMs: coreFetchMs, evalMs: coreEvalMs };
-  if (globalScope.console && typeof globalScope.console.debug === 'function') {
-    globalScope.console.debug('[MineradioPerf] core-bundle fetch ' + Math.round(coreFetchMs) + 'ms eval ' + Math.round(coreEvalMs) + 'ms');
+    var coreEvalStartedAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    injectInlineScript(coreCode, 'mineradio-core-modules.js');
+    var coreEvalMs = ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - coreEvalStartedAt;
+    globalScope.__mineradioLoaderStats = { fetchMs: coreFetchMs, evalMs: coreEvalMs, nativeScriptTag: false };
+    if (globalScope.console && typeof globalScope.console.debug === 'function') {
+      globalScope.console.debug('[MineradioPerf] core-bundle fetch ' + Math.round(coreFetchMs) + 'ms eval ' + Math.round(coreEvalMs) + 'ms');
+    }
   }
 
   // gsap 调用点均有 window.gsap 守卫；异步加载避免阻塞首屏，短暂缺失优雅降级
