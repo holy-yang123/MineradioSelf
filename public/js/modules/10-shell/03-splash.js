@@ -9,7 +9,14 @@ var splashDust = [];
 var splashStreaks = [];
 var splashShards = [];
 var splashPixelRatio = 1;
+var SPLASH_GL_MAX_DPR = 1;
+var SPLASH_GL_PIXEL_BUDGET = 1280 * 720;
 var splashStartedAt = performance.now();
+var splashMotionStarted = false;
+var splashMotionStartFallbackTimer = null;
+var splashPostMotionWarmTimer = null;
+var splashRafId = 0;
+var splashResizeHandler = null;
 var splashSoundPlayed = false;
 var splashAudioCtx = null;
 var splashSoundFallbackArmed = false;
@@ -54,7 +61,7 @@ function initMineradioSplashWebgl(canvas) {
   var gl = null;
   try {
     gl = canvas.getContext('webgl', {
-      alpha: true,
+      alpha: false,
       antialias: false,
       depth: false,
       stencil: false,
@@ -86,33 +93,26 @@ function initMineradioSplashWebgl(canvas) {
     'float ease(float v){ v = saturate(v); return v * v * (3.0 - 2.0 * v); }',
     'mat2 rot(float a){ float c = cos(a); float s = sin(a); return mat2(c, -s, s, c); }',
     'float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }',
-    'float noise(vec2 p){',
-    '  vec2 i = floor(p);',
-    '  vec2 f = fract(p);',
-    '  vec2 u = f * f * (3.0 - 2.0 * f);',
-    '  return mix(mix(hash(i), hash(i + vec2(1.0,0.0)), u.x), mix(hash(i + vec2(0.0,1.0)), hash(i + vec2(1.0,1.0)), u.x), u.y);',
-    '}',
     '',
-    'float animatedLoop(vec2 uv, float t, float channel){',
-    '  vec2 q = uv;',
-    '  q *= rot(0.28 + sin(t * 0.18) * 0.12);',
+    'float animatedLoop(vec2 uv, float t, float channel, mat2 baseRot, vec2 warpScale){',
+    '  vec2 q = baseRot * uv;',
     '  q.x += 0.055 * sin(t * 0.30 + channel);',
     '  q.y += 0.040 * cos(t * 0.24 + channel * 1.7);',
     '  float ang = atan(q.y, q.x);',
     '  float angularShift = sin(ang * 3.0 + t * 0.72 + channel * 1.9) * 0.078;',
     '  angularShift += sin(ang * 7.0 - t * 0.54 + channel) * 0.020;',
     '  float neonD = length(q) + angularShift;',
-    '  float warpD = length(q * vec2(1.34 + 0.06 * sin(t * 0.25), 0.82 + 0.04 * cos(t * 0.31)));',
+    '  float warpD = length(q * warpScale);',
     '  warpD += 0.026 * sin(q.x * 4.4 + t * 0.62) + 0.018 * sin(q.y * 5.2 - t * 0.45);',
     '  float diamondD = abs(q.x) * 1.20 + abs(q.y) * 0.84;',
     '  float d = mix(warpD, diamondD, 0.32);',
     '  d = mix(d, neonD, 0.20 + 0.04 * sin(t * 0.18 + channel));',
     '  float pattern = mod((q.x + q.y) * 0.62 + sin(q.x * 5.5 + t) * 0.015 + sin(q.y * 7.0 - t * 0.75) * 0.012, 0.20);',
     '  float acc = 0.0;',
-    '  for (int i = 1; i <= 6; i++) {',
+    '  for (int i = 1; i <= 4; i++) {',
     '    float fi = float(i);',
-    '    float f = fract(t * 0.152 - channel * 0.018 + 0.011 * fi) * 4.70 - d + pattern;',
-    '    acc += 0.00110 * fi * fi / max(abs(f), 0.0065);',
+    '    float f = fract(t * 0.152 - channel * 0.018 + 0.016 * fi) * 4.70 - d + pattern;',
+    '    acc += 0.00215 * fi * fi / max(abs(f), 0.0072);',
     '  }',
     '  float threadCoord = q.x * 0.92 - q.y * 0.58 + 0.030 * sin(q.x * 5.2 + t * 0.72);',
     '  float threadLines = 0.0065 / max(abs(sin((threadCoord + t * 0.10 + channel * 0.035) * 27.0)), 0.070);',
@@ -144,11 +144,13 @@ function initMineradioSplashWebgl(canvas) {
     '  vec3 ch1 = vec3(1.00, 0.13, 0.31);',
     '  vec3 ch2 = vec3(0.16, 1.00, 0.86);',
     '  vec3 ch3 = vec3(1.00, 0.76, 0.28);',
-    '  float a = animatedLoop(uv, t, 0.0);',
-    '  float b = animatedLoop(uv * 1.018 + vec2(0.012, -0.008), t + 0.18, 1.0);',
-    '  float c = animatedLoop(uv * 0.986 + vec2(-0.010, 0.010), t + 0.35, 2.0);',
+    '  mat2 rot0 = rot(0.28 + sin(t * 0.18) * 0.12);',
+    '  vec2 warp0 = vec2(1.34 + 0.06 * sin(t * 0.25), 0.82 + 0.04 * cos(t * 0.31));',
+    '  float a = animatedLoop(uv, t, 0.0, rot0, warp0);',
+    '  float b = animatedLoop(uv * 1.018 + vec2(0.012, -0.008), t + 0.18, 1.0, rot0, warp0);',
+    '  float c = animatedLoop(uv * 0.986 + vec2(-0.010, 0.010), t + 0.35, 2.0, rot0, warp0);',
     '  vec3 loopCol = ch1 * a + ch2 * b + ch3 * c;',
-    '  float tunnel = animatedLoop(uv * 1.42 + vec2(sin(t * 0.2) * 0.08, cos(t * 0.17) * 0.05), t * 1.12 + 1.7, 2.7);',
+    '  float tunnel = animatedLoop(uv * 1.42 + vec2(sin(t * 0.2) * 0.08, cos(t * 0.17) * 0.05), t * 1.12 + 1.7, 2.7, rot0, warp0);',
     '  loopCol += mix(ch2, ch3, 0.35 + 0.25 * sin(t)) * tunnel * (0.30 + 0.24 * preClimax);',
     '  float syncBand = exp(-pow((lane + 0.08 * sin(t * 0.72)) / 0.62, 2.0));',
     '  float phaseThread = pow(0.5 + 0.5 * sin(crossLane * 13.5 + lane * 2.2 - t * 3.1), 8.0);',
@@ -166,9 +168,9 @@ function initMineradioSplashWebgl(canvas) {
     '  float diagonalGlint = exp(-pow(lane * 1.2 + crossLane * 0.10, 2.0) / 0.030) * climax;',
     '  col += blade + vec3(1.0, 0.78, 0.42) * flare * 0.18 + vec3(1.0, 0.86, 0.58) * diagonalGlint * 0.07;',
     '  float scan = 0.92 + 0.08 * sin((vUv.y * uResolution.y + t * 52.0) * 0.72);',
-    '  float grain = noise(vUv * uResolution.xy * 0.52 + t * 17.0) - 0.5;',
+    '  float grain = hash(floor(vUv * uResolution.xy * 0.5) + floor(t * 24.0)) - 0.5;',
     '  col *= scan;',
-    '  col += grain * 0.018;',
+    '  col += grain * 0.016;',
     '  col *= intro;',
     '  col = max(col - vec3(0.010, 0.012, 0.012), 0.0);',
     '  col = vec3(1.0) - exp(-max(col, 0.0) * (0.62 + 0.18 * climax));',
@@ -217,6 +219,9 @@ function initMineradioSplashWebgl(canvas) {
     resolution: gl.getUniformLocation(program, 'uResolution'),
     time: gl.getUniformLocation(program, 'uTime')
   };
+  gl.useProgram(program);
+  gl.enableVertexAttribArray(splashGlUniforms.position);
+  gl.vertexAttribPointer(splashGlUniforms.position, 2, gl.FLOAT, false, 0, 0);
   gl.disable(gl.DEPTH_TEST);
   gl.disable(gl.CULL_FACE);
   return true;
@@ -225,14 +230,55 @@ function initMineradioSplashWebgl(canvas) {
 function drawMineradioSplashWebgl(elapsed) {
   var gl = splashGl;
   if (!gl || !splashGlProgram || !splashGlUniforms) return;
-  gl.viewport(0, 0, splashCanvas.width, splashCanvas.height);
-  gl.useProgram(splashGlProgram);
-  gl.bindBuffer(gl.ARRAY_BUFFER, splashGlBuffer);
-  gl.enableVertexAttribArray(splashGlUniforms.position);
-  gl.vertexAttribPointer(splashGlUniforms.position, 2, gl.FLOAT, false, 0, 0);
-  gl.uniform2f(splashGlUniforms.resolution, splashCanvas.width, splashCanvas.height);
   gl.uniform1f(splashGlUniforms.time, elapsed);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+function disposeMineradioSplashResources() {
+  if (splashRafId) {
+    cancelAnimationFrame(splashRafId);
+    splashRafId = 0;
+  }
+  if (splashMotionStartFallbackTimer) {
+    clearTimeout(splashMotionStartFallbackTimer);
+    splashMotionStartFallbackTimer = null;
+  }
+  if (splashPostMotionWarmTimer) {
+    clearTimeout(splashPostMotionWarmTimer);
+    splashPostMotionWarmTimer = null;
+  }
+  if (splashResizeHandler) {
+    window.removeEventListener('resize', splashResizeHandler);
+    splashResizeHandler = null;
+  }
+  if (splashGl) {
+    try {
+      if (splashGlBuffer) splashGl.deleteBuffer(splashGlBuffer);
+      if (splashGlProgram) splashGl.deleteProgram(splashGlProgram);
+      var loseCtx = splashGl.getExtension && splashGl.getExtension('WEBGL_lose_context');
+      if (loseCtx && typeof loseCtx.loseContext === 'function') loseCtx.loseContext();
+    } catch (_) { }
+    splashGl = null;
+    splashGlProgram = null;
+    splashGlBuffer = null;
+    splashGlUniforms = null;
+  }
+  if (splashCanvas) {
+    splashCanvas.width = 1;
+    splashCanvas.height = 1;
+  }
+  splashCtx = null;
+  splashDust = [];
+  splashStreaks = [];
+  splashShards = [];
+}
+
+function computeSplashCanvasRatio(width, height, isWebgl) {
+  var device = Math.max(1, window.devicePixelRatio || 1);
+  if (!isWebgl) return Math.min(1.25, device);
+  var cssPixels = Math.max(1, width * height);
+  var budgetScale = Math.sqrt(SPLASH_GL_PIXEL_BUDGET / cssPixels);
+  return Math.max(0.45, Math.min(SPLASH_GL_MAX_DPR, device, budgetScale));
 }
 
 (function initMineradioSplashCanvas() {
@@ -244,13 +290,19 @@ function drawMineradioSplashWebgl(elapsed) {
     splashCtx = splashCanvas.getContext('2d');
   }
   function resize() {
-    splashPixelRatio = Math.min(1.6, Math.max(1, window.devicePixelRatio || 1));
-    splashW = window.innerWidth;
-    splashH = window.innerHeight;
+    if (!splashAnimating || !splashCanvas) return;
+    splashW = Math.max(1, window.innerWidth);
+    splashH = Math.max(1, window.innerHeight);
+    splashPixelRatio = computeSplashCanvasRatio(splashW, splashH, !!splashGl);
     splashCanvas.width = Math.max(1, Math.floor(splashW * splashPixelRatio));
     splashCanvas.height = Math.max(1, Math.floor(splashH * splashPixelRatio));
     if (splashCtx) splashCtx.setTransform(splashPixelRatio, 0, 0, splashPixelRatio, 0, 0);
-    if (splashGl) splashGl.viewport(0, 0, splashCanvas.width, splashCanvas.height);
+    if (splashGl && splashGlProgram && splashGlUniforms) {
+      splashGl.viewport(0, 0, splashCanvas.width, splashCanvas.height);
+      splashGl.useProgram(splashGlProgram);
+      splashGl.uniform2f(splashGlUniforms.resolution, splashCanvas.width, splashCanvas.height);
+      return;
+    }
     splashDust = [];
     splashStreaks = [];
     splashShards = [];
@@ -301,14 +353,18 @@ function drawMineradioSplashWebgl(elapsed) {
       });
     }
   }
+  splashResizeHandler = resize;
   resize();
   window.addEventListener('resize', resize);
-  drawMineradioSplash();
+  if (splashGl && splashGlProgram) {
+    drawMineradioSplashWebgl(0);
+  }
 })();
 
 function drawMineradioSplash() {
+  splashRafId = 0;
   if (!splashAnimating || (!splashCtx && !splashGl)) return;
-  requestAnimationFrame(drawMineradioSplash);
+  splashRafId = requestAnimationFrame(drawMineradioSplash);
   var elapsed = splashTimelineElapsed((performance.now() - splashStartedAt) / 1000);
   if (splashGl && splashGlProgram) {
     drawMineradioSplashWebgl(elapsed);
@@ -492,9 +548,10 @@ function playMineradioIntroSound() {
 
     var noiseBuffer = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 2.45), ctx.sampleRate);
     var data = noiseBuffer.getChannelData(0);
+    var invLen = 1 / Math.max(1, data.length);
     for (var i = 0; i < data.length; i++) {
-      var tail = 1 - i / data.length;
-      data[i] = (Math.random() * 2 - 1) * Math.pow(tail, 1.35);
+      var tail = 1 - i * invLen;
+      data[i] = (Math.random() * 2 - 1) * tail * Math.sqrt(tail);
     }
     var noise = ctx.createBufferSource();
     var noiseGain = ctx.createGain();
@@ -631,6 +688,11 @@ function finishSplashReveal(forceLoad, opts) {
   });
 }
 
+function triggerDeferredStartupTasks(reason) {
+  if (typeof runDeferredStartupWarmTasks === 'function') runDeferredStartupWarmTasks(reason);
+  if (typeof flushDeferredStartupDataTasks === 'function') flushDeferredStartupDataTasks(reason);
+}
+
 function dismissSplash(opts) {
   opts = opts || {};
   var s = document.getElementById('splash');
@@ -638,6 +700,8 @@ function dismissSplash(opts) {
   var instant = !!opts.instant;
   markAppPerf(instant ? 'splash-skip' : 'splash-dismiss');
   if (splashTimer) { clearTimeout(splashTimer); splashTimer = null; }
+  if (splashMotionStartFallbackTimer) { clearTimeout(splashMotionStartFallbackTimer); splashMotionStartFallbackTimer = null; }
+  if (splashPostMotionWarmTimer) { clearTimeout(splashPostMotionWarmTimer); splashPostMotionWarmTimer = null; }
   splashReadyToEnter = false;
   s.classList.remove('ready');
   setTimeout(stopSplashIntroSound, instant ? 0 : 240);
@@ -645,8 +709,12 @@ function dismissSplash(opts) {
     s.classList.add('hide');
     s.style.display = 'none';
     splashAnimating = false;
+    disposeMineradioSplashResources();
     document.body.classList.remove('splash-active');
     document.body.classList.remove('splash-revealing');
+    document.body.classList.remove('splash-motion-ready');
+    if (typeof wakeMainLoopFromIdle === 'function') wakeMainLoopFromIdle('splash-skip');
+    triggerDeferredStartupTasks('splash-skip');
     revealIdleParticles(0, 520);
     finishSplashReveal(true, { fastSkip: true, reason: 'fast-skip' });
     return;
@@ -658,6 +726,8 @@ function dismissSplash(opts) {
   }
   revealIdleParticles(0, reduceSplashMotion ? 520 : 920);
   document.body.classList.add('splash-revealing');
+  if (typeof wakeMainLoopFromIdle === 'function') wakeMainLoopFromIdle('splash-reveal');
+  triggerDeferredStartupTasks('splash-reveal');
   s.classList.add('exiting');
 
   var content = s.querySelector('.splash-content');
@@ -670,8 +740,10 @@ function dismissSplash(opts) {
   setTimeout(function () {
     s.classList.add('hide');
     splashAnimating = false;
+    disposeMineradioSplashResources();
     document.body.classList.remove('splash-active');
     document.body.classList.remove('splash-revealing');
+    document.body.classList.remove('splash-motion-ready');
     if (s && s.parentNode) s.style.display = 'none';
     finishSplashReveal(true, { reason: 'splash-dismiss' });
   }, 620);
@@ -689,6 +761,37 @@ function markSplashReadyToEnter() {
   s.setAttribute('aria-label', '点击进入 Mineradio');
 }
 
+function startSplashMotion() {
+  if (splashMotionStarted || !splashAnimating) return;
+  var s = document.getElementById('splash');
+  if (!s || s.classList.contains('hide') || s.classList.contains('exiting')) return;
+  splashMotionStarted = true;
+  if (splashMotionStartFallbackTimer) {
+    clearTimeout(splashMotionStartFallbackTimer);
+    splashMotionStartFallbackTimer = null;
+  }
+  splashStartedAt = performance.now();
+  document.body.classList.add('splash-motion-ready');
+  drawMineradioSplash();
+  if (reduceSplashMotion) {
+    s.classList.add('reduce-motion');
+    splashTimer = setTimeout(markSplashReadyToEnter, 650);
+    splashPostMotionWarmTimer = setTimeout(function () {
+      splashPostMotionWarmTimer = null;
+      triggerDeferredStartupTasks('splash-settled');
+    }, 1200);
+    return;
+  }
+  setTimeout(function () {
+    if (splashAnimating) playMineradioIntroSound();
+  }, 0);
+  splashTimer = setTimeout(markSplashReadyToEnter, 1500);
+  splashPostMotionWarmTimer = setTimeout(function () {
+    splashPostMotionWarmTimer = null;
+    if (splashAnimating) triggerDeferredStartupTasks('splash-settled');
+  }, 5400);
+}
+
 document.addEventListener('DOMContentLoaded', function () {
   var s = document.getElementById('splash');
   if (!s) return;
@@ -698,7 +801,6 @@ document.addEventListener('DOMContentLoaded', function () {
     return;
   }
   armSplashSoundFallback();
-  prewarmHomeWallpaperPreview();
   function requestSplashEnter() {
     playMineradioIntroSound();
     if (splashReadyToEnter) dismissSplash();
@@ -711,11 +813,9 @@ document.addEventListener('DOMContentLoaded', function () {
       requestSplashEnter();
     }
   });
-  if (reduceSplashMotion) {
-    s.classList.add('reduce-motion');
-    splashTimer = setTimeout(markSplashReadyToEnter, 650);
-    return;
-  }
-  playMineradioIntroSound();
-  splashTimer = setTimeout(markSplashReadyToEnter, 1500);
+  // 等所有同步初始化完成后再对齐首帧启动 CSS 与 WebGL 动画，避免开屏跳帧卡顿
+  splashMotionStartFallbackTimer = setTimeout(startSplashMotion, 180);
+  requestAnimationFrame(function () {
+    requestAnimationFrame(startSplashMotion);
+  });
 });

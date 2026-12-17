@@ -26,7 +26,6 @@ if (window.__mineradioPerf && typeof window.__mineradioPerf.registerRenderState 
 } else {
   window.__mineradioPerf = renderPerfState;
 }
-var splashWarmRenderLast = 0;
 var fixedRenderCadenceState = {
   key: '',
   lastCheckAt: 0,
@@ -215,6 +214,11 @@ function mainLoopBackgroundDelayMs(now) {
     if (typeof isBackgroundReleaseMode === 'function' && isBackgroundReleaseMode()) return 1500;
     return 1000;
   }
+  if (typeof isMainSceneCoveredBySplash === 'function' && isMainSceneCoveredBySplash()) {
+    var splashWorkshop = (typeof MineradioSonicWorkshop !== 'undefined' && MineradioSonicWorkshop)
+      || (typeof window !== 'undefined' && window.MineradioSonicWorkshop);
+    if (!shouldUpdateVisualPresetModule(splashWorkshop, fx)) return 250;
+  }
   if (isIdleStaticPowerSaveActive(now)) return 500;
   return 0;
 }
@@ -225,7 +229,7 @@ function requestMainLoopAnimationFrame() {
 }
 function scheduleNextMainLoopFrame() {
   var delay = mainLoopBackgroundDelayMs(performance.now());
-  if (delay > 0) {
+  if (delay > 0 && typeof setTimeout === 'function') {
     if (mainLoopBackgroundTimer) return;
     mainLoopBackgroundTimer = setTimeout(function () {
       mainLoopBackgroundTimer = 0;
@@ -428,12 +432,6 @@ function animate() {
       if (bloomParticles) bloomParticles.visible = false;
       if (floatGroup) floatGroup.visible = false;
       if (backCoverGroup) backCoverGroup.visible = false;
-    }
-    if (now - splashWarmRenderLast > 520) {
-      splashWarmRenderLast = now;
-      var splashRenderPerfStart = performance.now();
-      renderer.render(scene, camera);
-      if (perfProbe && perfProbe.markSince) perfProbe.markSince('renderer.render.splash', splashRenderPerfStart);
     }
     var splashFrameCostMs = performance.now() - framePerfStart;
     if (typeof sampleAdaptiveFrameCost === 'function') {

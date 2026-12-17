@@ -195,6 +195,8 @@
     "performanceBackground": "release",
     "performanceQuality": "eco",
     "foregroundFpsMode": "vsync",
+    "adaptiveQualityGuard": true,
+    "idlePowerSave": true,
     "memoryAutoTrimApp": true,
     "memoryAutoTrimOnBackground": true,
     "memoryAutoSystemTrim": true,

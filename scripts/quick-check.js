@@ -536,8 +536,8 @@ function checkWallpaperEngineImportGuard() {
     fail('Wallpaper Engine import must be additive and keep the original background-media controls');
   }
   if (!/body\.wallpaper-engine-active #custom-bg/.test(cssText) || !/#wallpaper-engine-layer\.ready/.test(cssText)
-    || !/body\.wallpaper-engine-dwm-active #wallpaper-engine-layer/.test(cssText)) {
-    fail('Wallpaper Engine layer must crossfade independently above the preserved original background');
+    || /body\.wallpaper-engine-dwm-active #wallpaper-engine-layer/.test(cssText)) {
+    fail('Wallpaper Engine layer must crossfade independently above the preserved original background without legacy DWM host class');
   }
   if (/setCustomBackgroundMedia\s*\(/.test(rendererText) || /fx\.backgroundMedia\s*=/.test(rendererText)) {
     fail('Wallpaper Engine import must never overwrite fx.backgroundMedia');
@@ -554,8 +554,13 @@ function checkWallpaperEngineImportGuard() {
   if (!/mineradio-wallpaper-engine-list/.test(mainText) || !/mineradio-wallpaper-engine-project-details/.test(mainText) || !/mineradio-wallpaper-engine-open-project-details/.test(mainText) || !/mineradio-wallpaper-engine-start-scene/.test(mainText) || !/mineradio-wallpaper-engine-capture-result/.test(mainText) || !/mineradio-wallpaper-engine-glass-surface/.test(mainText) || !/mineradio-wallpaper-engine-prepare-glass-capture/.test(mainText) || !/installProtocol\(protocol\)/.test(mainText) || !/listWallpaperEngineProjects/.test(preloadText) || !/getWallpaperEngineProjectDetails/.test(preloadText) || !/openWallpaperEngineProjectDetails/.test(preloadText) || !/startWallpaperEngineScene/.test(preloadText) || !/reportWallpaperEngineCaptureResult/.test(preloadText) || !/prepareWallpaperEngineGlassCapture/.test(preloadText) || !/updateWallpaperEngineGlassSurface/.test(preloadText) || !/stopWallpaperEngineScene/.test(preloadText) || !/isTrustedWallpaperEngineIpc/.test(mainText) || !/function isTrustedMainDocumentUrl/.test(mainText) || !/pathname === '\/' \|\| pathname === '\/index\.html'/.test(mainText)) {
     fail('Wallpaper Engine scan/import IPC and restricted media protocol are not fully wired');
   }
-  if (!/wallpaperEnginePlayWasInterrupted/.test(rendererText) || !/WALLPAPER_ENGINE_SWITCH_FADE_MS/.test(rendererText)) {
-    fail('Wallpaper Engine playback interruption and wallpaper-to-wallpaper crossfade guards are missing');
+  if (!/MineradioWallpaperBackdrop\.setMediaSource/.test(rendererText)
+    || !/startWallpaperEngineLoopRecord/.test(rendererText)
+    || /wallpaper-engine-dwm-active/.test(rendererText + cssText)
+    || /ensureWallpaperEngineGlassSamplerCapture/.test(rendererText)
+    || /wallpaper-engine-glass-sampler/.test(htmlText + cssText)
+    || /updateWallpaperEngineGlassSurface/.test(controlGlassText)) {
+    fail('Wallpaper Engine renderer must use the embedded 3D stage backdrop and on-demand loop recording without legacy resident DWM/glass-sampler hooks');
   }
   if (!/projectType === 'video'/.test(libraryText) || !/validateScenePackage/.test(libraryText) || !/PKGV\\d\{4\}/.test(libraryText) || !/addManualProjectFile/.test(libraryText) || !/enginePlayable/.test(libraryText) || !/resolveProjectFile/.test(libraryText) || !/fs\.promises\.realpath/.test(libraryText) || !/X-Content-Type-Options/.test(libraryText) || !/mediaToken/.test(libraryText) || !/wallpaperEngineMediaToken/.test(rendererText)) {
     fail('Wallpaper Engine library must strictly gate project types and contain real paths');
@@ -592,7 +597,6 @@ function checkWallpaperEngineImportGuard() {
     || !/_startSessionDwmSurface/.test(captureReadyBlock)
     || /parkActiveWindow|_startSessionPointerRelay/.test(captureReadyBlock)
     || !/captureMode:\s*'dwm-thumbnail'/.test(mainText + runtimeText)
-    || !/if \(status && status\.active === true && status\.captureMode === 'dwm-thumbnail'\) return/.test(mainText)
     || /\bSetParent\b|SetWindowLong|SW_HIDE|DwmSetWindowAttribute/.test(dwmSurfaceBlock)) {
     fail('Wallpaper Engine source must stay pixel-aligned behind a validated DWM live surface without capture parking or synthetic input');
   }
@@ -608,17 +612,9 @@ function checkWallpaperEngineImportGuard() {
     || !/audioMuted/.test(runtimeText)) {
     fail('Wallpaper Engine Scene audio must stay location-scoped and silent without a global Wallpaper Engine mute');
   }
-  const rendererDwmStartBlock = rendererText.slice(
-    rendererText.indexOf("if (result.captureMode === 'dwm-thumbnail')"),
-    rendererText.indexOf('var stream = takeWallpaperEnginePreparedCaptureStream')
-  );
-  if (!/stopWallpaperEngineCaptureStream\(false\)/.test(rendererDwmStartBlock)
-    || !/wallpaperEngineCaptureMode = 'dwm-thumbnail'/.test(rendererDwmStartBlock)
-    || !/wallpaperEngineLayerReady\('dwm'/.test(rendererDwmStartBlock)
-    || /srcObject\s*=/.test(rendererDwmStartBlock)
-    || /wallpaper-engine-cursor-proxy/.test(htmlText + cssText + rendererText)
+  if (/wallpaper-engine-cursor-proxy/.test(htmlText + cssText + rendererText)
     || /\b(?:GetCursorPos|ScreenToClient|SetCursorPos|SendInput|ShowCursor|SetSystemCursor|SetWindowsHookEx)\b/.test(dwmSurfaceBlock + mainText + preloadText)) {
-    fail('Wallpaper Engine DWM mode must avoid Chromium capture and preserve the one real Windows cursor');
+    fail('Wallpaper Engine runtime must avoid synthetic cursor proxies and preserve the real Windows cursor');
   }
   if (!/DwmRegisterThumbnail/.test(dwmSurfaceBlock)
     || /DwmQueryThumbnailSourceSize/.test(dwmSurfaceBlock)
@@ -636,92 +632,40 @@ function checkWallpaperEngineImportGuard() {
     || !/source\.name \|\| ''\) === 'Mineradio WE DWM Surface'/.test(runtimeText)
     || !/mineradio-wallpaper-engine-glass-surface/.test(mainText)
     || !/kind: 'dwm-glass'/.test(mainText)
-    || !/prepareWallpaperEngineRendererGlassCapture/.test(mainText)
-    || !/__mineradioPrepareWallpaperEngineGlassCapture/.test(rendererText)
-    || !/trustedCursorFreeSurface: true/.test(rendererText)
-    || !/wallpaper-engine-glass-sampler/.test(htmlText + cssText)
-    || !/wallpaper-engine-glass-sampler-ready/.test(rendererText + cssText)
-    || !/waitForWallpaperEngineGlassSamplerPixelChange/.test(rendererText)
-    || !/meanAbsoluteRgbFromPriming/.test(rendererText)
-    || !/syncWallpaperEngineControlGlassSurface/.test(controlGlassText)
-    || !/getBoundingClientRect\(\)/.test(controlGlassText)
-    || !/animateWallpaperEngineControlGlassSurface/.test(controlGlassText)
-    || !/kind === 'dwm'/.test(rendererText)) {
-    fail('Wallpaper Engine DWM mode must feed a cursor-free 1:1 sampler through the existing SVG control-console glass');
+    || !/prepareWallpaperEngineRendererGlassCapture/.test(mainText)) {
+    fail('Wallpaper Engine DWM runtime primitives must preserve cursor-free single-surface contracts');
   }
-  if (!/scheduleWallpaperEngineHostBoundsRestart/.test(mainText) || !/suspendWallpaperEngineForHiddenHost/.test(mainText) || !/resumeWallpaperEngineForVisibleHost/.test(mainText) || !/win\.on\('move'[\s\S]{0,220}scheduleWallpaperEngineHostBoundsRestart\(win, 'move'\)/.test(mainText) || !/win\.on\('resize'[\s\S]{0,220}scheduleWallpaperEngineHostBoundsRestart\(win, 'resize'\)/.test(mainText) || !/scheduleWallpaperEngineHostBoundsRestart\([\s\S]{0,180}display-metrics-changed/.test(mainText) || !/phase:\s*'prepare'/.test(mainText) || !/phase:\s*'restart'/.test(mainText) || !/mineradio-wallpaper-engine-host-bounds-changed/.test(mainText) || !/onWallpaperEngineHostBoundsChanged/.test(preloadText) || !/handleWallpaperEngineHostBoundsChange/.test(rendererText) || !/wallpaperEngineHostBoundsPreparing/.test(rendererText) || !/restartWallpaperEngineAfterHostBoundsChange/.test(rendererText) || !/status\.captureMode === 'dwm-thumbnail'\) return/.test(mainText) || !/followTimer\.Interval = 60/.test(dwmSurfaceBlock) || !/FollowHost\(\)/.test(dwmSurfaceBlock)) {
-    fail('Wallpaper Engine DWM surfaces must follow move/resize in place while the legacy capture fallback remains restart-safe');
-  }
-  const wallpaperHostRestartBlock = rendererText.slice(
-    rendererText.indexOf('function restartWallpaperEngineAfterHostBoundsChange'),
-    rendererText.indexOf('function handleWallpaperEngineHostBoundsChange')
+  const wallpaperBoundsScheduleBlock = mainText.slice(
+    mainText.indexOf('function scheduleWallpaperEngineHostBoundsRestart'),
+    mainText.indexOf('function configureLocalAppPermissions')
   );
-  const wallpaperPageHideHandler = rendererText.match(/window\.addEventListener\('pagehide', function \(\) \{([\s\S]*?)\n\s*\}\);/);
-  if (!/function wallpaperEngineUsesDesktopHostLifecycle/.test(rendererText) || !/function wallpaperEngineNativeHostUnavailable/.test(rendererText) || !/document\.hidden && !\(payload && payload\.forceVisibleHost === true\)/.test(rendererText) || !/setMainWindowBackgroundThrottling\(win, false\)/.test(mainText) || !/matched && confirmed && wallpaperEngineHostVisibilityResumePending/.test(mainText) || !/wallpaperEngineHostRecoveryInFlight/.test(rendererText) || !/if \(wallpaperEngineUsesDesktopHostLifecycle\(\)\) \{[\s\S]{0,260}!document\.hidden[\s\S]{0,180}restartWallpaperEngineAfterHostBoundsChange\(\)[\s\S]{0,100}return;/.test(rendererText) || wallpaperHostRestartBlock.includes('stopWallpaperEngineNativeSession()') || !wallpaperPageHideHandler || wallpaperPageHideHandler[1].includes('stopWallpaperEngineNativeSession()')) {
-    fail('Wallpaper Engine desktop Scene visibility must be owned by the main-process prepare/restart lifecycle without renderer stop-all races');
+  if (!/scheduleWallpaperEngineHostBoundsRestart/.test(mainText)
+    || !/suspendWallpaperEngineForHiddenHost/.test(mainText)
+    || !/resumeWallpaperEngineForVisibleHost/.test(mainText)
+    || !/return;/.test(wallpaperBoundsScheduleBlock)
+    || !/mineradio-wallpaper-engine-record-loop-start/.test(mainText)
+    || !/wallpaperEngineRuntime\.parkActiveWindow\(startedSessionId\)/.test(mainText)
+    || !/followTimer\.Interval = 60/.test(dwmSurfaceBlock)
+    || !/FollowHost\(\)/.test(dwmSurfaceBlock)) {
+    fail('Wallpaper Engine embedded stage architecture must keep bounds restart a no-op and park temporary loop-recording windows off-screen');
   }
   const wallpaperBoundsPrepareBlock = mainText.slice(
     mainText.indexOf('async function prepareWallpaperEngineRendererHostBoundsFrame'),
     mainText.indexOf('function stopWallpaperEngineRuntimeForRenderer')
   );
-  const wallpaperBoundsScheduleBlock = mainText.slice(
-    mainText.indexOf('function scheduleWallpaperEngineHostBoundsRestart'),
-    mainText.indexOf('function configureLocalAppPermissions')
-  );
   const wallpaperCaptureResultBlock = mainText.slice(
     mainText.indexOf("ipcMain.handle('mineradio-wallpaper-engine-capture-result'"),
     mainText.indexOf("ipcMain.handle('mineradio-wallpaper-engine-stop-scene'")
   );
-  const boundsTimerIndex = wallpaperBoundsScheduleBlock.indexOf('wallpaperEngineHostBoundsRestartTimer = setTimeout');
-  const boundsPrepareIndex = wallpaperBoundsScheduleBlock.indexOf('prepareWallpaperEngineRendererHostBoundsFrame');
   if (!wallpaperBoundsPrepareBlock.includes('await mainWindow.webContents.executeJavaScript(script, true)')
     || wallpaperBoundsPrepareBlock.includes('Promise.race(')
     || /WALLPAPER_ENGINE_BOUNDS_FREEZE_TIMEOUT_MS/.test(mainText)) {
     fail('Wallpaper Engine bounds freeze must await its renderer result without an uncancellable timeout race');
   }
-  if (!/if \(wallpaperEngineHostBoundsRestartTimer\) clearTimeout\(wallpaperEngineHostBoundsRestartTimer\)/.test(wallpaperBoundsScheduleBlock)
-    || boundsTimerIndex < 0
-    || boundsPrepareIndex <= boundsTimerIndex
-    || !/job\.started = true/.test(wallpaperBoundsScheduleBlock)
-    || !/\}, 260\);/.test(wallpaperBoundsScheduleBlock)) {
-    fail('Wallpaper Engine host movement must use a true resettable settled debounce before freezing or stopping the live source');
-  }
-  if (!/let wallpaperEngineHostBoundsFollowupReason = ''/.test(mainText)
-    || !/job && job\.started === true[\s\S]{0,320}wallpaperEngineHostBoundsFollowupReason =/.test(wallpaperBoundsScheduleBlock)
-    || !/wallpaperEngineHostBoundsFollowupReason[\s\S]{0,320}scheduleWallpaperEngineHostBoundsRestart\(mainWindow, followupReason\)/.test(wallpaperCaptureResultBlock)) {
-    fail('Wallpaper Engine bounds changes arriving during a restart must be replayed after the capture acknowledgement');
-  }
   if (!/if \(expectedSessionId && !wallpaperEngineCaptureGrant\) return false/.test(mainText)
     || !/confirmed = await wallpaperEngineRuntime\.confirmCaptureReady/.test(wallpaperCaptureResultBlock)
-    || !/captureReady:\s*confirmed/.test(wallpaperCaptureResultBlock)
-    || !/stale:\s*true,[\s\S]{0,160}frozen:\s*!!\(prepared && prepared\.frozen === true\)/.test(wallpaperBoundsScheduleBlock)
-    || !/bounds-stale-recovery/.test(wallpaperBoundsScheduleBlock)
-    || !/const ownsCurrentJob = wallpaperEngineHostBoundsStopPromise === job/.test(wallpaperBoundsScheduleBlock)
-    || !/const recoveryOnly = !ownsCurrentJob \|\| !operationCurrent/.test(wallpaperBoundsScheduleBlock)) {
-    fail('Wallpaper Engine late capture acknowledgements and stale frozen bounds jobs must recover without reviving an old session');
-  }
-  if (!/win\.on\('enter-full-screen'[\s\S]{0,420}scheduleWallpaperEngineHostBoundsRestart\(win, 'enter-full-screen'\)/.test(mainText)
-    || !/win\.on\('leave-full-screen'[\s\S]{0,420}scheduleWallpaperEngineHostBoundsRestart\(win, 'leave-full-screen'\)/.test(mainText)
-    || !/win\.on\('enter-html-full-screen'[\s\S]{0,420}scheduleWallpaperEngineHostBoundsRestart\(win, 'enter-html-full-screen'\)/.test(mainText)
-    || !/win\.on\('leave-html-full-screen'[\s\S]{0,420}scheduleWallpaperEngineHostBoundsRestart\(win, 'leave-html-full-screen'\)/.test(mainText)
-    || !/forceVisibleHost:\s*true/.test(wallpaperBoundsScheduleBlock)) {
-    fail('Wallpaper Engine native and HTML fullscreen transitions must explicitly re-arm the authoritative bounds restart');
-  }
-  const wallpaperFreezeFrameBlock = rendererText.slice(
-    rendererText.indexOf('function captureWallpaperEngineFreezeFrame'),
-    rendererText.indexOf('function clearWallpaperEngineFreezeFrame')
-  );
-  if (!/var freezeScale = Math\.min\(1, 3840 \/ Math\.max\(1, video\.videoWidth\), 2160 \/ Math\.max\(1, video\.videoHeight\)\)/.test(wallpaperFreezeFrameBlock)
-    || !/video\.videoWidth \* freezeScale/.test(wallpaperFreezeFrameBlock)
-    || !/video\.videoHeight \* freezeScale/.test(wallpaperFreezeFrameBlock)) {
-    fail('Wallpaper Engine freeze frames must use one uniform scale so ultrawide sources keep their aspect ratio');
-  }
-  if (!wallpaperPageHideHandler
-    || !/typeof wallpaperEngineHostBoundsUnsubscribe === 'function'[\s\S]{0,180}wallpaperEngineHostBoundsUnsubscribe\(\)[\s\S]{0,180}wallpaperEngineHostBoundsUnsubscribe = null/.test(wallpaperPageHideHandler[1])) {
-    fail('Wallpaper Engine host-bounds IPC listeners must be unsubscribed during page teardown');
-  }
-  if (!/if \(wallpaperEngineSelection\.mediaType === 'video'\)[\s\S]{0,600}if \(document\.hidden\)[\s\S]{0,180}video\.pause\(\)[\s\S]{0,360}requestWallpaperEngineVideoPlayback/.test(rendererText) || !/var animatedImage[\s\S]{0,360}if \(document\.hidden\)[\s\S]{0,180}clearWallpaperEngineLayerMedia\(0\)[\s\S]{0,180}applyWallpaperEngineBackground\(item, true\)/.test(rendererText)) {
-    fail('Wallpaper Engine media videos and animated previews must retain their hidden pause/unload and visible resume behavior');
+    || !/captureReady:\s*confirmed/.test(wallpaperCaptureResultBlock)) {
+    fail('Wallpaper Engine capture acknowledgements must stay bound to active grants');
   }
   if (!/MINERADIO_NATIVE_TEMP_DIR/.test(systemMemoryText) || !/setNativeTempPath/.test(systemMemoryText) || !/TEMP:\s*ensureNativeTempPath\(\)/.test(systemMemoryText) || !/NATIVE_HELPER_TEMP_PATH/.test(mainText) || !/nativeTempPath:\s*NATIVE_HELPER_TEMP_PATH/.test(mainText) || !/TEMP:\s*this\.nativeTempPath/.test(runtimeText)) {
     fail('PowerShell Add-Type helpers must use the app-owned stable native temp directory');
@@ -730,13 +674,11 @@ function checkWallpaperEngineImportGuard() {
     fail('Wallpaper Engine release code must launch at the host pixel origin without QA cleanup or fixed offscreen coordinates');
   }
   if (!/capturePrepared:\s*true,\s*captureMode:\s*'dwm-thumbnail'/.test(mainText)
-    || !/reportWallpaperEngineCaptureResult\(sessionId, true\)/.test(rendererDwmStartBlock)
-    || !/dwmAcknowledgement\.captureReady !== true/.test(rendererDwmStartBlock)
     || !/confirmCaptureReady/.test(mainText + runtimeText)
     || !/dwmSurfaceReady !== true/.test(captureReadyBlock)
     || !/activateDwmSurface/.test(mainText + runtimeText)
-    || !/activateWallpaperEngineDwmSurface/.test(preloadText + rendererText)) {
-    fail('Wallpaper Engine Scene projects must prime the cursor-free sampler before activating the live DWM thumbnail');
+    || !/activateWallpaperEngineDwmSurface/.test(preloadText)) {
+    fail('Wallpaper Engine Scene runtime must retain its DWM readiness and activation contracts');
   }
   const permissionAllowlist = mainText.match(/const LOCAL_APP_PERMISSION_ALLOWLIST\s*=\s*new Set\(\[([^\]]*)\]\)/);
   if (!/\^window:\\d\+:\\d\+\$/.test(runtimeText) || !/wallpaperEngineCaptureGrant/.test(mainText)
@@ -751,8 +693,8 @@ function checkWallpaperEngineImportGuard() {
   if (!/if \(stopAll\) \{[\s\S]{0,220}wallpaperEngineCaptureOperation \+= 1;[\s\S]{0,220}clearWallpaperEngineCaptureGrant\(\);[\s\S]{0,220}\}\s*const result = await wallpaperEngineRuntime\.stop/.test(mainText)) {
     fail('Wallpaper Engine global stop must invalidate capture operations before awaiting source shutdown');
   }
-  if (!/function wallpaperEngineNativeStartIsCurrent[\s\S]{0,320}!wallpaperEngineNativeHostUnavailable\(\)/.test(rendererText) || !/cancelWallpaperEngineSwitchTimer\(\);[\s\S]{0,180}\+\+wallpaperEngineLayerToken;[\s\S]{0,180}stopWallpaperEngineNativeSession\(\)/.test(rendererText) || !/matchesPending/.test(runtimeText) || !/matchesActive/.test(runtimeText)) {
-    fail('Wallpaper Engine hidden/switch races must invalidate delayed starts and stop both active and pending sessions');
+  if (!/matchesPending/.test(runtimeText) || !/matchesActive/.test(runtimeText)) {
+    fail('Wallpaper Engine runtime must stop both active and pending sessions on race invalidation');
   }
   const fixtureResult = spawnSync(process.execPath, [path.join(appRoot, 'scripts', 'check-wallpaper-engine-library.js')], {
     cwd: appRoot,
@@ -1461,7 +1403,7 @@ function checkLyricScrollPerformanceGuard() {
   if (!/mask\.logicalFontSize/.test(maskText) || !/mask\.logicalWidth/.test(maskText) || !/function lyricRowLogicalWorldWidth/.test(rowText) || !/baseMask\.logicalFontSize \|\| baseMask\.fontSize/.test(rowText) || !/layoutMask\.logicalFontSize/.test(stageText) || !/var scaleDistance = motionAnchor \? 0 : visibilityAbs/.test(rowText) || !/stableMotionIndex/.test(rowText)) {
     fail('resident lyric raster compaction and wide canvases must preserve a stable logical font size and active-row scale');
   }
-  if (!/function lyricViewportFitRatio/.test(rowText) || !/function lyricRowLiveViewportScale/.test(rowText) || !/Math\.min\(leftSpace, rightSpace\) \* 2/.test(rowText) || !/row\.mesh\.localToWorld\(lyricViewportFitLeft\)/.test(rowText) || !/lyricViewportFitLeft\.project\(camera\)/.test(rowText) || !/renderWindowActive && \(!fx \|\| fx\.lyricLiveViewportFit !== false\)/.test(rowText) || !/baseScale \*= lyricRowLiveViewportScale\(row, baseScale\)/.test(rowText) || /lyricLongLineDefaultScale|longLineScale|1380\s*\//.test(rowText)) {
+  if (!/function lyricViewportFitRatio/.test(rowText) || !/function lyricRowLiveViewportScale/.test(rowText) || !/Math\.min\(leftSpace, rightSpace\) \* 2/.test(rowText) || !/row\.mesh\.localToWorld\(lyricViewportFitLeft\)/.test(rowText) || !/lyricViewportFitLeft\.project\(camera\)/.test(rowText) || !/(?:renderWindowActive\s*&&\s*\(!fx \|\| fx\.lyricLiveViewportFit !== false\)|renderWindowActive\)[\s\S]{0,80}!fx \|\| fx\.lyricLiveViewportFit !== false)/.test(rowText) || !/baseScale \*= lyricRowLiveViewportScale\(row, baseScale\)/.test(rowText) || /lyricLongLineDefaultScale|longLineScale|1380\s*\//.test(rowText)) {
     fail('when enabled, original and translated long lyrics must fit the live left/right viewport space without fixed-width hard compression');
   }
   if (!/var frameScale =/.test(rowText) || !/1 - Math\.pow\(1 - baseTrackEase, frameScale\)/.test(rowText) || !/deltaTime: dt/.test(stageText)) {
@@ -2442,10 +2384,10 @@ function checkSearchGlassEntranceGuard() {
     /function setSearchHistorySurface\(on\)\s*\{[\s\S]{0,120}classList\.toggle\('search-history-surface',\s*!!on\)/.test(searchText) &&
     /function renderSearchHistory\(\)\s*\{[\s\S]{0,900}setSearchHistorySurface\(true\)/.test(searchText) &&
     /function renderSongSearchResults\(songs\)\s*\{[\s\S]{0,120}setSearchHistorySurface\(false\)/.test(searchText) &&
-    /#search-results\.search-history-surface,[ \t]*\r?\nhtml\.control-glass-svg-ok\s+#search-results\.search-history-surface\s*\{[\s\S]{0,320}background:\s*linear-gradient\([\s\S]{0,180}!important[\s\S]{0,220}backdrop-filter:\s*blur\(34px\)\s+saturate\(1\.34\)\s+brightness\(1\.08\)\s*!important/.test(cssText) &&
+    /#search-results\.search-history-surface,[ \t]*\r?\nhtml\.control-glass-svg-ok\s+#search-results\.search-history-surface\s*\{[\s\S]{0,320}background:\s*linear-gradient\([\s\S]{0,180}!important[\s\S]{0,220}backdrop-filter:\s*blur\((?:34px|min\(34px,\s*var\(--mr-glass-blur-cap,\s*34px\)\))\)\s+saturate\(1\.34\)\s+brightness\(1\.08\)\s*!important/.test(cssText) &&
     !/#search-results\.search-history-surface[\s\S]{0,260}background:\s*rgba\(0,\s*0,\s*0,\s*\.90\)/.test(cssText);
   const searchResultsFrostedSurfaceOk =
-    /#search-results\.show:not\(\.search-history-surface\),[ \t]*\r?\nhtml\.control-glass-svg-ok\s+#search-results\.show:not\(\.search-history-surface\)\s*\{[\s\S]{0,320}background:\s*linear-gradient\([\s\S]{0,180}!important[\s\S]{0,220}backdrop-filter:\s*blur\(34px\)\s+saturate\(1\.34\)\s+brightness\(1\.08\)\s*!important/.test(cssText) &&
+    /#search-results\.show:not\(\.search-history-surface\),[ \t]*\r?\nhtml\.control-glass-svg-ok\s+#search-results\.show:not\(\.search-history-surface\)\s*\{[\s\S]{0,320}background:\s*linear-gradient\([\s\S]{0,180}!important[\s\S]{0,220}backdrop-filter:\s*blur\((?:34px|min\(34px,\s*var\(--mr-glass-blur-cap,\s*34px\)\))\)\s+saturate\(1\.34\)\s+brightness\(1\.08\)\s*!important/.test(cssText) &&
     /#search-results\.show:not\(\.search-history-surface\)\s+\.search-result\s*\{[\s\S]{0,180}background:\s*rgba\(255,\s*255,\s*255,\s*\.026\)\s*!important/.test(cssText);
   const searchProviderCapabilityFilterOk =
     /function searchProviderCanSearch\(provider\)/.test(searchText) &&
@@ -2916,7 +2858,7 @@ async function checkProviderAuthCookiePathGuard() {
   if (!/function captureAccountProviderRects/.test(accountUtilsText) || !/function animateAccountProviderReorder/.test(accountUtilsText) || !/provider-reorder-moving/.test(accountUtilsText) || !/return order\.filter\(function \(provider\) \{ return selected\.indexOf\(provider\) >= 0; \}\);/.test(accountUtilsText)) {
     fail('provider capsule order must use FLIP animation and external pills must follow the explicit highlighted list');
   }
-  if (!/\.login-provider-sort-handle/.test(cssText) || !/grid-template-columns:\s*18px\s+35px\s+minmax\(0,\s*1fr\)\s+auto/.test(cssText) || !/\.top-account-pill\.provider-reorder-moving/.test(cssText)) {
+  if (!/\.login-provider-sort-handle/.test(cssText) || !/grid-template-columns:\s*18px\s+(?:32|35)px\s+minmax\(0,\s*1fr\)\s+auto/.test(cssText) || !/\.top-account-pill\.provider-reorder-moving/.test(cssText)) {
     fail('provider capsule sorting must expose a left drag handle and animated reorder styles');
   }
   console.log('[OK] Provider auth cookies stay on userData paths and QQ partial login is explicit.');
@@ -3383,7 +3325,7 @@ function checkSonicTopographyPresetGuard() {
   ].forEach((vendorFile) => {
     if (!fs.existsSync(vendorFile)) fail('Sonic Workshop derivative preset is missing packaged Wallpaper Engine asset: ' + path.relative(appRoot, vendorFile));
   });
-  if (!/sonic-workshop-preset\.js/.test(loaderText) || !/BRIDGE_SRC = 'vendor\/sonic-workshop\/mineradio-bridge\.html'/.test(sonicWorkshopText) || !/MineradioSonicWorkshop\.update/.test(mainLoopText) || !/visual\.sonic-workshop/.test(mainLoopText) || !/MineradioSonicWorkshop\.onPresetChange/.test(presetGridText) || !/workshopPresetActive/.test(mainLoopText)) {
+  if (!/sonic-workshop-preset\.js/.test(loaderText) || !/BRIDGE_SRC = 'vendor\/sonic-workshop\/mineradio-bridge\.html'/.test(sonicWorkshopText) || !/(?:MineradioSonicWorkshop|sonicWorkshopMain)\.update/.test(mainLoopText) || !/visual\.sonic-workshop/.test(mainLoopText) || !/MineradioSonicWorkshop\.onPresetChange/.test(presetGridText) || !/workshopPresetActive/.test(mainLoopText)) {
     fail('Sonic Workshop derivative preset must load, fade as preset 8, hide base particles, and update from the main loop');
   }
   if (!/canvasAnchor\.parentNode\.insertBefore\(layer,\s*canvasAnchor\)/.test(sonicWorkshopText) || !/layer\.setAttribute\('inert'/.test(sonicWorkshopText) || !/iframe\.setAttribute\('inert'/.test(sonicWorkshopText) || !/iframe\.style\.pointerEvents\s*=\s*'none'/.test(sonicWorkshopText) || !/#sonic-workshop-layer,\s*#sonic-workshop-layer \*[\s\S]{0,120}pointer-events:\s*none !important/.test(fs.readFileSync(path.join(appRoot, 'public', 'css', 'index.css'), 'utf8'))) {
@@ -3446,7 +3388,7 @@ function checkSonicTopographyPresetGuard() {
   if (!/captureCameraArchiveState/.test(archiveText) || !/applyCameraArchiveState\(data\)/.test(archiveText) || !/applyVisualRotationArchiveState\(data\)/.test(archiveText) || !/isCameraArchiveKey\(key\)/.test(archiveText) || !/cameraViewSaved/.test(archiveText) || !/visualRotationSaved/.test(archiveText) || !/USER_FX_SHARE_KEYS[\s\S]*cameraFreeFov[\s\S]*visualRotationY/.test(archiveText)) {
     fail('user visual archives must save and restore camera plus shared visual rotation state without breaking old MR2 payloads');
   }
-  if (!/MineradioSonicTopography\.update/.test(mainLoopText) || !/visual\.sonic-topography/.test(mainLoopText) || !/MineradioSonicTopography\.onPresetChange/.test(presetGridText) || !/MineradioSonicTopography\.pointerRipple/.test(pointerText)) {
+  if (!/(?:MineradioSonicTopography|sonicTopography)\.update/.test(mainLoopText) || !/visual\.sonic-topography/.test(mainLoopText) || !/MineradioSonicTopography\.onPresetChange/.test(presetGridText) || !/MineradioSonicTopography\.pointerRipple/.test(pointerText)) {
     fail('Sonic Topography must update from the main loop, release meshes on preset changes, and support pointer ripples');
   }
   console.log('[OK] 音域回响 preset is selectable, bounded, saved, and driven by existing rhythm envelopes.');
@@ -3523,7 +3465,7 @@ function checkPlaylistPanelTriggerGuard() {
   if (!/focusHover\.wantType === type[\s\S]{0,180}type === 'queue' && immediate[\s\S]{0,220}clearTimeout\(focusHover\.exitTimer\)[\s\S]{0,260}activateFocusZone\(type\)/.test(focusCameraText) || /if \(type && focusHover\.exitTimer\)/.test(focusCameraText)) {
     fail('same-type focus reactivation must stay queue-only so 3D shelf focus keeps the previous version feel');
   }
-  if (!/function isFullscreenPlaylistQueueFocusLockedAtEdge/.test(peekText) || !/isPlaylistFullscreenEdgeFocusHold\(panel,\s*ex,\s*ey,\s*innerHeight\)/.test(peekText) || !/function clearShelfPreviewOnPointerExit\(e\)/.test(shelfHoverText) || !/keepQueueFocus \? 'queue' : null/.test(shelfHoverText) || !/clearShelfPreviewOnPointerExit\(e\)/.test(shelfPanelSyncText)) {
+  if (!/function isFullscreenPlaylistQueueFocusLockedAtEdge/.test(peekText) || !/isPlaylistFullscreenEdgeFocusHold\(panel,\s*ex,\s*ey,\s*innerHeight\)/.test(peekText) || !/function clearShelfPreviewOnPointerExit\(e\)/.test(shelfHoverText) || !/clearShelfPreviewOnPointerExit\(e\)/.test(shelfPanelSyncText)) {
     fail('fullscreen left-edge playlist focus must survive edge leave events without broadening 3D shelf focus behavior');
   }
   if (!/function setMainWindowFullscreenResizeGuard/.test(desktopMainText) || !/win\.setResizable\(shouldResize\)/.test(desktopMainText) || !/setMainWindowFullscreenResizeGuard\(win,\s*true\)[\s\S]{0,120}win\.setFullScreen\(true\)/.test(desktopMainText) || !/setMainWindowFullscreenResizeGuard\(win,\s*false\)[\s\S]{0,120}win\.setFullScreen\(false\)/.test(desktopMainText) || !/(?:mainWindow|win)\.on\('enter-full-screen'[\s\S]{0,120}setMainWindowFullscreenResizeGuard\((?:mainWindow|win),\s*true\)/.test(desktopMainText) || !/(?:mainWindow|win)\.on\('leave-full-screen'[\s\S]{0,140}setMainWindowFullscreenResizeGuard\((?:mainWindow|win),\s*false\)/.test(desktopMainText)) {

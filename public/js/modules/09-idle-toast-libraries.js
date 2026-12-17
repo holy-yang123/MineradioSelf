@@ -6,6 +6,7 @@ var idleGuideParticles = [];
 var idleGuideTrails = [[], [], [], []];
 var idleGuideStartedAt = performance.now();
 var idleGuideVisible = false;
+var idleGuideHasContent = false;
 var idleGuideLastFrameAt = performance.now();
 var idleGuideDelayTimer = null;
 // Keep Wallpaper as the only startup idle background.
@@ -236,6 +237,16 @@ function scheduleIdleGuideFrame(delay) {
 }
 function drawIdleGuideFrame() {
   if (!idleGuideCanvas || !idleGuideCtx) return;
+  if (document.body && document.body.classList && document.body.classList.contains('splash-active')) {
+    if (idleGuideVisible) setIdleGuideVisible(false, false);
+    if (idleGuideHasContent) {
+      idleGuideCtx.clearRect(0, 0, idleGuideW, idleGuideH);
+      idleGuideHasContent = false;
+      resetIdleGuideTrails();
+    }
+    scheduleIdleGuideFrame(350);
+    return;
+  }
   var ctx = idleGuideCtx;
   var nowFrame = performance.now();
   var dtFrame = Math.max(1 / 120, Math.min(0.05, (nowFrame - idleGuideLastFrameAt) / 1000 || 1 / 60));
@@ -246,11 +257,15 @@ function drawIdleGuideFrame() {
   var show = idleShow || shelfCueShow;
   setIdleGuideVisible(show, idleShow);
   if (!show) {
-    idleGuideCtx.clearRect(0, 0, idleGuideW, idleGuideH);
-    resetIdleGuideTrails();
+    if (idleGuideHasContent) {
+      idleGuideCtx.clearRect(0, 0, idleGuideW, idleGuideH);
+      idleGuideHasContent = false;
+      resetIdleGuideTrails();
+    }
     scheduleIdleGuideFrame(140);
     return;
   }
+  idleGuideHasContent = true;
   var t = (nowFrame - idleGuideStartedAt) / 1000;
   if (!idleShow) {
     ctx.clearRect(0, 0, idleGuideW, idleGuideH);

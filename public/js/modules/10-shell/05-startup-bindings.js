@@ -6,14 +6,24 @@ bindAudioOutputControls();
 bindVolumeControls();
 initControlGlassSurface();
 bindPlayerControlAnimations();
-scheduleUiWarmTask(function () {
-  updateControlGlassDisplacementMap();
-  updateSearchBoxGlassDisplacementMap();
-  updateSearchPillGlassDisplacementMap();
-  try {
-    if (renderer && renderer.compile && scene && camera) renderer.compile(scene, camera);
-  } catch (e) { }
-}, 900);
+var deferredStartupWarmTasksQueued = false;
+function runDeferredStartupWarmTasks() {
+  if (deferredStartupWarmTasksQueued) return;
+  deferredStartupWarmTasksQueued = true;
+  scheduleUiWarmTask(function () {
+    updateControlGlassDisplacementMap();
+    updateSearchBoxGlassDisplacementMap();
+    updateSearchPillGlassDisplacementMap();
+    scheduleUiWarmTask(function () {
+      try {
+        if (renderer && renderer.compile && scene && camera) renderer.compile(scene, camera);
+      } catch (e) { }
+    }, 900);
+  }, 420);
+}
+if (!document.body.classList.contains('splash-active') || (typeof startupFastSkipPreference !== 'undefined' && startupFastSkipPreference)) {
+  runDeferredStartupWarmTasks();
+}
 applyUserCapsuleAutoHideState();
 applyFxFabAutoHideState();
 initializeDesktopCloseBehavior();
@@ -45,11 +55,28 @@ startKugouLoginStatusAutoRefresh();
 startKugouConceptLoginStatusAutoRefresh();
 startQishuiLoginStatusAutoRefresh();
 if (typeof setupFullscreenDiyLayoutTracking === 'function') setupFullscreenDiyLayoutTracking();
+var deferredStartupLoggedInDataPending = false;
+var deferredStartupLoggedInDataFlushed = false;
+function flushDeferredStartupDataTasks() {
+  if (!deferredStartupLoggedInDataPending || deferredStartupLoggedInDataFlushed) return;
+  deferredStartupLoggedInDataPending = false;
+  deferredStartupLoggedInDataFlushed = true;
+  if (hasAnyPlatformLogin()) {
+    refreshUserPlaylists(true);
+    loadHomeDiscover(true);
+  }
+}
 if (startupLoginStatusPromise && startupLoginStatusPromise.then) {
   startupLoginStatusPromise.then(function () {
     if (hasAnyPlatformLogin()) {
-      refreshUserPlaylists(true);
-      loadHomeDiscover(true);
+      var splashCovering = document.body.classList.contains('splash-active') && !document.body.classList.contains('splash-revealing');
+      if (splashCovering) {
+        deferredStartupLoggedInDataPending = true;
+      } else {
+        deferredStartupLoggedInDataFlushed = true;
+        refreshUserPlaylists(true);
+        loadHomeDiscover(true);
+      }
     }
     if (restoredPlaybackAtStartup) queueStartupAutoplayAfterHomeReveal('login-status');
     if (document.body.classList.contains('splash-active')) return;
