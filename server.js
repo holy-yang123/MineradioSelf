@@ -94,6 +94,7 @@ const https = require('https');
 const fs   = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { isSafePublicProxyUrl } = require('./http-util');
 const tls = require('tls');
 const { fileURLToPath } = require('url');
 const { httpRequestText, parseCookieString } = require('./http-util');
@@ -1595,8 +1596,15 @@ function getCachedQQLikedPlaylistCover(info) {
 function rememberQQLikedPlaylistCover(info, cover) {
   const key = qqLikedPlaylistUserKey(info);
   cover = String(cover || '').trim();
-  if (key && cover) qqLikedPlaylistCoverByUser.set(key, cover);
-  else if (key) qqLikedPlaylistCoverByUser.delete(key);
+  if (key && cover) {
+    if (qqLikedPlaylistCoverByUser.has(key)) qqLikedPlaylistCoverByUser.delete(key);
+    qqLikedPlaylistCoverByUser.set(key, cover);
+    while (qqLikedPlaylistCoverByUser.size > 64) {
+      qqLikedPlaylistCoverByUser.delete(qqLikedPlaylistCoverByUser.keys().next().value);
+    }
+  } else if (key) {
+    qqLikedPlaylistCoverByUser.delete(key);
+  }
   return cover;
 }
 
@@ -2959,6 +2967,7 @@ async function fetchQQVipStatus(cookieObj, opts) {
       negativeTtlMs: 30 * 1000,
     });
     if (cacheKey && ttlMs > 0) {
+      if (qqVipInfoCache.has(cacheKey)) qqVipInfoCache.delete(cacheKey);
       qqVipInfoCache.set(cacheKey, {
         expiresAt: now + ttlMs,
         staleUntil: value.isVip
@@ -2969,6 +2978,9 @@ async function fetchQQVipStatus(cookieObj, opts) {
           : 0,
         value,
       });
+      while (qqVipInfoCache.size > 64) {
+        qqVipInfoCache.delete(qqVipInfoCache.keys().next().value);
+      }
     }
     return value;
   }
@@ -4609,7 +4621,13 @@ async function fetchNeteaseVipInfo(userId) {
       console.warn('[Login] vip_info failed:', err.message);
     }
   }
-  if (body) neteaseVipInfoCache.set(userId, { at: Date.now(), value: body });
+  if (body) {
+    if (neteaseVipInfoCache.has(userId)) neteaseVipInfoCache.delete(userId);
+    neteaseVipInfoCache.set(userId, { at: Date.now(), value: body });
+    while (neteaseVipInfoCache.size > 64) {
+      neteaseVipInfoCache.delete(neteaseVipInfoCache.keys().next().value);
+    }
+  }
   return body;
 }
 function normalizeNeteaseVip(profile, account, extra) {
@@ -7061,6 +7079,11 @@ const server = http.createServer(async (req, res) => {
     try {
       const audioUrl = url.searchParams.get('url');
       if (!audioUrl) { res.writeHead(400); res.end('Missing url'); return; }
+      if (!isSafePublicProxyUrl(audioUrl)) {
+        res.writeHead(400, { 'Cache-Control': 'no-store' });
+        res.end('Invalid audio url');
+        return;
+      }
       const range = req.headers.range || '';
       if (audioUrl.includes('#auth=')) {
         const decrypted = await getQishuiDecryptedAudio(audioUrl);

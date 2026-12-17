@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer, clipboard, webUtils } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('desktopWindow', {
   isDesktop: true,
@@ -90,11 +90,8 @@ contextBridge.exposeInMainWorld('desktopWindow', {
   openUpdatePage: (url) => ipcRenderer.invoke('mineradio-open-update-page', String(url || '')),
   restartApp: () => ipcRenderer.invoke('mineradio-restart-app'),
   configureGlobalHotkeys: (bindings) => ipcRenderer.invoke('mineradio-hotkeys-configure-global', bindings || []),
-  copyText: (text) => {
-    clipboard.writeText(String(text || ''));
-    return { ok: true };
-  },
-  readText: () => ({ ok: true, text: clipboard.readText() || '' }),
+  copyText: (text) => ipcRenderer.invoke('mineradio-clipboard-write-text', String(text || '')),
+  readText: () => ipcRenderer.invoke('mineradio-clipboard-read-text'),
   exportJsonFile: (payload) => ipcRenderer.invoke('mineradio-export-json-file', payload || {}),
   exportLoginCookie: (provider) => ipcRenderer.invoke('mineradio-export-login-cookie', provider || ''),
   importJsonFile: () => ipcRenderer.invoke('mineradio-import-json-file'),

@@ -94,4 +94,75 @@ function parseCookieString(cookie) {
   return out;
 }
 
-module.exports = { httpRequestText, parseCookieString };
+function isPrivateIpv4Octets(a, b) {
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function isBlockedProxyHostname(hostname) {
+  let host = String(hostname || '').trim().toLowerCase();
+  if (!host) return true;
+  if (host.startsWith('[') && host.endsWith(']')) {
+    host = host.slice(1, -1);
+  }
+  host = host.replace(/\.+$/, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === 'ip6-localhost' ||
+    host === 'ip6-loopback' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  // 标准点分 IPv4（Node URL 解析器会自动将十进制/十六进制/八进制 IPv4 规范化为标准四段格式）
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    const c = Number(ipv4Match[3]);
+    const d = Number(ipv4Match[4]);
+    if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+    return isPrivateIpv4Octets(a, b);
+  }
+  // IPv6 地址（含 ::ffff:xxxx:xxxx 映射的 IPv4）
+  if (host.includes(':')) {
+    if (host === '::' || host === '::1') return true;
+    const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16);
+      const a = (hi >> 8) & 0xff;
+      const b = hi & 0xff;
+      return isPrivateIpv4Octets(a, b);
+    }
+    const mappedDot = /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (mappedDot) {
+      return isPrivateIpv4Octets(Number(mappedDot[1]), Number(mappedDot[2]));
+    }
+    const firstGroup = host.split(':')[0] || '';
+    if (/^f[cd][0-9a-f]{2}$/.test(firstGroup) || /^fe[89ab][0-9a-f]$/.test(firstGroup)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isSafePublicProxyUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    return !isBlockedProxyHostname(parsed.hostname);
+  } catch (_) {
+    return false;
+  }
+}
+
+module.exports = { httpRequestText, parseCookieString, isSafePublicProxyUrl };

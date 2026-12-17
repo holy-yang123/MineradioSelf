@@ -47,7 +47,20 @@
       "!desktop/wallpaper-preload.js",
       "!public/wallpaper.html",
       "!public/index.*.html",
-      "public/index.html"
+      "public/index.html",
+      "!public/js/modules/**/*",
+      "!public/sonic-topography-preset.js",
+      "!public/sonic-workshop-preset.js",
+      "!public/vendor/sonic-workshop/preview.gif",
+      "public/js/modules/07-fx/03-wallpaper-engine-library.js",
+      "public/js/modules/08-account/00-update-preview.js",
+      "public/js/modules/08-account/03-login-modal-flows.js",
+      "public/js/modules/10-shell/00-gesture-control.js",
+      "public/js/modules/05-playback/16-cuefield-automix-core.js",
+      "public/js/modules/05-playback/17-cuefield-timeline-executor.js",
+      "public/js/modules/05-playback/17a-cuefield-bridge-engine.js",
+      "public/js/modules/05-playback/17b-cuefield-source-loop.js",
+      "public/js/modules/05-playback/18-cuefield-automix-integration.js"
     ],
     "asar": true,
     "asarUnpack": [

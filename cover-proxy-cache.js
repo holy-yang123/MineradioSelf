@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { isSafePublicProxyUrl } = require('./http-util');
 
 const DEFAULT_MEMORY_LIMIT_BYTES = 24 * 1024 * 1024; // 24MB
 const DEFAULT_MAX_ENTRY_BYTES = 2 * 1024 * 1024; // 2MB
@@ -422,7 +423,7 @@ async function handleCoverProxyRequest({
   timeoutMs = 12000,
 }) {
   try {
-    if (!coverUrl || !/^https?:\/\//i.test(coverUrl)) {
+    if (!isSafePublicProxyUrl(coverUrl)) {
       res.writeHead(400, { 'Access-Control-Allow-Origin': '*' });
       res.end('Invalid cover url');
       return;

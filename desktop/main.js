@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, screen, session, globalShortcut, dialog, Tray, Menu, protocol, desktopCapturer, powerMonitor, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, screen, session, globalShortcut, dialog, Tray, Menu, protocol, desktopCapturer, powerMonitor, nativeImage, clipboard } = require('electron');
 const net = require('net');
 const http = require('http');
 const path = require('path');
@@ -2336,7 +2336,7 @@ function ensureTrayPopoverWindow() {
       preload: path.join(__dirname, 'tray-popover-preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       backgroundThrottling: false,
     },
   });
@@ -4346,7 +4346,7 @@ function createDesktopLyricsWindow(payload = {}) {
       preload: path.join(__dirname, 'overlay-preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       backgroundThrottling: false,
     },
   });
@@ -5590,6 +5590,25 @@ ipcMain.handle('mineradio-export-login-cookie', async (_event, provider) => {
   }
 });
 
+ipcMain.handle('mineradio-clipboard-write-text', async (event, text = '') => {
+  if (!isTrustedMainWindowIpc(event)) return { ok: false, error: 'UNTRUSTED_IPC' };
+  try {
+    clipboard.writeText(String(text || ''));
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message || 'CLIPBOARD_WRITE_FAILED' };
+  }
+});
+
+ipcMain.handle('mineradio-clipboard-read-text', async (event) => {
+  if (!isTrustedMainWindowIpc(event)) return { ok: false, text: '', error: 'UNTRUSTED_IPC' };
+  try {
+    return { ok: true, text: clipboard.readText() || '' };
+  } catch (e) {
+    return { ok: false, text: '', error: e.message || 'CLIPBOARD_READ_FAILED' };
+  }
+});
+
 ipcMain.handle('mineradio-export-json-file', async (event, payload = {}) => {
   try {
     const owner = getSenderWindow(event);
@@ -6482,7 +6501,7 @@ async function createWindowOnce() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       backgroundThrottling: MAIN_WINDOW_BACKGROUND_THROTTLING,
     },
   });
